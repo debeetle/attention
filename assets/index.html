@@ -1,11 +1,9 @@
 <!DOCTYPE html>
-<!-- <html lang="en"> -->
 
 <head>
     <meta charset="UTF-8">
     <meta name="viewport"
         content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
-    <!-- <meta name="referrer" content="no-referrer"> -->
     <link rel="manifest" href="/manifest.webmanifest">
     <link rel="icon" type="image/png" href="/figure/icon.png">
     <link rel="apple-touch-icon" href="/figure/icon.png">
@@ -53,6 +51,10 @@
 
         #history {
             padding-top: calc(env(safe-area-inset-top, 0px) + 1rem);
+            /* Keep the last entry clear of the floating nav. */
+            padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 4rem);
+            box-sizing: border-box;
+            min-height: var(--viewport-floor, 0px);
         }
 
         a {
@@ -60,11 +62,31 @@
         }
 
         .item {
+            position: relative;
             margin: 0;
             padding: var(--main-pad);
-            border-bottom: 1px solid rgb(from currentColor r g b / 15%);
+            box-sizing: border-box;
             border-radius: 0;
-            max-width: 100%;
+
+            &::after {
+                content: '';
+                position: absolute;
+                left: var(--main-pad);
+                right: var(--main-pad);
+                bottom: 0;
+                height: 1px;
+                background-color: rgb(from currentColor r g b / 10%);
+            }
+
+            &:first-child::before {
+                content: '';
+                position: absolute;
+                left: var(--main-pad);
+                right: var(--main-pad);
+                top: 0;
+                height: 1px;
+                background-color: rgb(from currentColor r g b / 10%);
+            }
 
             ul {
                 padding-left: 1rem;
@@ -256,6 +278,24 @@
 
 
     <script>
+        (function handleNotificationOpen() {
+            try {
+                const params = new URLSearchParams(window.location.search);
+                const openUrl = params.get('open');
+                if (openUrl) {
+                    try {
+                        const u = new URL(openUrl, window.location.href);
+                        if ((u.protocol === 'http:' || u.protocol === 'https:') && u.href !== window.location.href) {
+                            window.history.replaceState(null, '', window.location.pathname);
+                            window.location.href = u.href;
+                            return;
+                        }
+                    } catch { }
+                    window.history.replaceState(null, '', window.location.pathname);
+                }
+            } catch { }
+        })();
+
         const HISTORY_DB_NAME = 'attention';
         const HISTORY_DB_VERSION = 1;
         const HISTORY_STORE_NAME = 'news';
@@ -382,7 +422,6 @@
 
                 historyItem.appendChild(pictureWrap);
 
-                if (!isPotd) appendBody(historyItem, item);
                 appendMetaRow(historyItem, item);
                 return historyItem;
             }
@@ -408,7 +447,7 @@
             source.textContent = (item.sourceKey || '') + ' ' + elapsedHoursText(item.publishedAt);
             row.appendChild(source);
 
-            if (item.link && sourceMeta.logo) {
+            if (item.link && sourceMeta?.logo) {
                 const more = document.createElement('a');
                 more.href = item.link;
                 // more.target = '_blank';
@@ -592,6 +631,18 @@
                 activePointerId = null;
             }
 
+            window.addEventListener('pageshow', () => {
+                cleanup();
+            });
+
+            // In iOS standalone mode this web view sizes itself to the document
+            // instead of to the screen, so a short page shrinks it and drags the
+            // fixed nav up with it. screen.height does not depend on the viewport,
+            // so reserving it keeps the view at full height. The pixels of
+            // over-reserve are just the status bar and are clamped away by the
+            // viewport maximum.
+            document.documentElement.style.setProperty('--viewport-floor', screen.height + 'px');
+
             renderLocalHistory();
             syncHistory();
 
@@ -603,6 +654,12 @@
                 return;
             }
 
+            if ('serviceWorker' in navigator) {
+                try {
+                    await navigator.serviceWorker.register('/sw.js');
+                } catch (e) { }
+            }
+
             if (Notification.permission === 'granted') {
                 subscribe();
             } else if (Notification.permission === 'default') {
@@ -611,10 +668,6 @@
                 registerBtn.textContent = "Enable Push Notifications";
                 registerBtn.addEventListener('click', subscribe, { once: true });
                 document.body.insertBefore(registerBtn, document.body.firstChild);
-            }
-
-            if ('serviceWorker' in navigator) {
-                navigator.serviceWorker.register('/sw.js', { type: 'module' });
             }
         });
     </script>

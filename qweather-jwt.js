@@ -8,10 +8,6 @@ function utf8Bytes(value) {
 }
 
 function bytesToBase64(bytes) {
-  if (typeof Buffer !== 'undefined') {
-    return Buffer.from(bytes).toString('base64');
-  }
-
   let binary = '';
   for (const byte of bytes) binary += String.fromCharCode(byte);
   return btoa(binary);
@@ -29,13 +25,7 @@ function base64UrlEncodeJson(value) {
 }
 
 function pemToDer(pem) {
-  const base64 = pem
-    .replace(/\s+/g, '');
-
-  if (typeof Buffer !== 'undefined') {
-    return Uint8Array.from(Buffer.from(base64, 'base64'));
-  }
-
+  const base64 = pem.replace(/\s+/g, '');
   const binary = atob(base64);
   const out = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i += 1) out[i] = binary.charCodeAt(i);

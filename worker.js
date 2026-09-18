@@ -1,80 +1,38 @@
-globalThis.Buffer = globalThis.Buffer || class Buffer {
-    static isBuffer() { return false; }
-    static from(v) { return v; }
-};
-
-import { setVapidDetails, sendNotification } from './pwanotify.js';
+import { setVapidDetails, sendNotification } from './webpush.js';
 import { buildQWeatherAuthorizationHeader } from './qweather-jwt.js';
-import XMLParser from '@nodable/flexible-xml-parser';
-import { CompactBuilderFactory } from '@nodable/compact-builder';
 
 // ---------------------------------------------------------------------------
-// Constants
+// Constants & Configuration
 // ---------------------------------------------------------------------------
 const SHANGHAI_TZ = 'Asia/Shanghai';
 const HISTORY_KEY = 'items';
-const HISTORY_LIMIT = 200;
+const HISTORY_LIMIT = 300;
 const HISTORY_RETENTION_MS = 3 * 24 * 60 * 60 * 1000;
 const QWEATHER_API_HOST = 'mh7mdaq86q.re.qweatherapi.com';
-
-const DEFAULT_RSS_SOURCES = [
-    {
-        sourceKey: 'picture of the day', feedUrl: 'https://en.wikipedia.org/w/api.php?action=featuredfeed&feed=potd&feedformat=atom',
-        crons: ['15 0 * * *']
-    },
-    {
-        sourceKey: 'on this day', feedUrl: 'https://en.wikipedia.org/w/api.php?action=featuredfeed&feed=onthisday&feedformat=atom',
-        crons: ['15 0 * * *']
-    },
-    {
-        sourceKey: 'do you know', feedUrl: 'https://zh.wikipedia.org/w/api.php?action=featuredfeed&feed=dyk&feedformat=atom',
-        crons: ['15 0 * * *']
-    },
-    {
-        sourceKey: 'sspai', feedUrl: 'https://sspai.com/feed',
-        crons: ['0 0,4,8,12 * * *']
-    },
-    {
-        sourceKey: 'ithome', feedUrl: 'https://www.ithome.com/rss/',
-        query: '数码科技 新品发布 技术突破 深度报道 软件更新 排除广告导购',
-        minScore: 0,
-        push: ["苹果", "微软", "谷歌"],
-        crons: ['0 0,4,8,12 * * *']
-    }
-];
-
-const FEED_XML_PARSER = new XMLParser({
-    skip: { attributes: false },
-    attributes: { prefix: '' },
-    nameFor: { cdata: '__cdata' },
-    tags: {
-        stopNodes: ['..summary', '..description', '..content']
-    },
-    OutputBuilder: new CompactBuilderFactory({
-        tags:       { valueParsers: [] },
-        attributes: { valueParsers: [] },
-    }),
-});
 
 const UNWRAP_TAGS = new Set(['b', 'strong', 'em']);
 const DROP_TAGS = new Set(['script', 'link', 'img']);
 const DROP_ATTRIBUTES = new Set(['style', 'class', 'title']);
-// const VOID_ELEMENTS = new Set(['br', 'hr', 'img', 'input', 'link', 'meta']);
+
+const ENTITIES = {
+    nbsp: ' ', hellip: '…', mdash: '—', ndash: '–', lsquo: '‘', rsquo: '’',
+    ldquo: '“', rdquo: '”', laquo: '«', raquo: '»', apos: "'", amp: '&', lt: '<', gt: '>', quot: '"'
+};
 
 // ---------------------------------------------------------------------------
-// Crypto helpers
+// Crypto & KV Helpers
 // ---------------------------------------------------------------------------
-const b64toU8 = b64 => Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+const base64ToUint8Array = b64 => Uint8Array.from(atob(b64), c => c.charCodeAt(0));
 
 async function aesGcmEncrypt(rawKeyB64, plaintext) {
-    const key = await crypto.subtle.importKey('raw', b64toU8(rawKeyB64), 'AES-GCM', false, ['encrypt']);
+    const key = await crypto.subtle.importKey('raw', base64ToUint8Array(rawKeyB64), 'AES-GCM', false, ['encrypt']);
     const iv = crypto.getRandomValues(new Uint8Array(12));
     const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(plaintext));
     return { iv: Array.from(iv), ct: Array.from(new Uint8Array(ct)) };
 }
 
 async function aesGcmDecrypt(rawKeyB64, ivArr, ctArr) {
-    const key = await crypto.subtle.importKey('raw', b64toU8(rawKeyB64), 'AES-GCM', false, ['decrypt']);
+    const key = await crypto.subtle.importKey('raw', base64ToUint8Array(rawKeyB64), 'AES-GCM', false, ['decrypt']);
     const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: new Uint8Array(ivArr) }, key, new Uint8Array(ctArr).buffer);
     return new TextDecoder().decode(pt);
 }
@@ -84,56 +42,183 @@ async function sha256hex(str) {
     return Array.from(new Uint8Array(buf), b => b.toString(16).padStart(2, '0')).join('');
 }
 
-async function hmacHex(secret, data, hash = 'SHA-256') {
-    const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: { name: hash } }, false, ['sign']);
-    const sig = await crypto.subtle.sign('HMAC', key, data);
-    return Array.from(new Uint8Array(sig), b => b.toString(16).padStart(2, '0')).join('');
-}
-
 // ---------------------------------------------------------------------------
-// General utilities
+// VAPID & General Helpers
 // ---------------------------------------------------------------------------
-const splitCsv = v => (v || '').split(',').map(s => s.trim()).filter(Boolean);
-
 const toAbsoluteUrl = (url, base) => {
     try { return new URL(url, base || undefined).toString(); } catch { return url || ''; }
 };
 
-const safeEqual = (a, b) => {
-    if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false;
-    let out = 0;
-    for (let i = 0; i < a.length; i++) out |= a.charCodeAt(i) ^ b.charCodeAt(i);
-    return out === 0;
-};
-
-const isOriginAllowed = (req, allowed) => {
-    if (!allowed?.length) return true;
-    const raw = req.headers.get('Origin') || req.headers.get('Referer') || '';
-    try {
-        const u = new URL(raw);
-        return allowed.some(item => {
-            if (raw === item || u.origin === item) return true;
-            try { return new URL(item).hostname === u.hostname; }
-            catch { return false; }
-        });
-    } catch { return false; }
-};
-
-// ---------------------------------------------------------------------------
-// VAPID
-// ---------------------------------------------------------------------------
 let vapidInitialized = false;
 function initializeVapid(env) {
     if (vapidInitialized) return;
     if (env.VAPID_PUBLIC_KEY && env.VAPID_PRIVATE_KEY) {
         setVapidDetails(env.VAPID_SUBJECT || 'mailto:nobody@example.com', env.VAPID_PUBLIC_KEY, env.VAPID_PRIVATE_KEY);
         vapidInitialized = true;
+    } else {
+        console.error('[VAPID] missing VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY');
     }
 }
 
 // ---------------------------------------------------------------------------
-// HTML sanitization (HTMLRewriter)
+// Zero-Dependency Stack-Based XML AST Parser
 // ---------------------------------------------------------------------------
+const STOP_NODES = new Set(['summary', 'description', 'content']);
+
+function parseXmlToAst(xml) {
+    const root = {};
+    const stack = [root];
+    let i = 0;
+    const len = xml.length;
+
+    while (i < len) {
+        const openIdx = xml.indexOf('<', i);
+        if (openIdx === -1) break;
+
+        // Text between tags
+        if (openIdx > i) {
+            const text = xml.slice(i, openIdx).trim();
+            if (text && stack.length > 1) {
+                const top = stack[stack.length - 1];
+                top['#text'] = (top['#text'] ? top['#text'] + ' ' : '') + text;
+            }
+        }
+
+        // CDATA block
+        if (xml.startsWith('<![CDATA[', openIdx)) {
+            const cdataEnd = xml.indexOf(']]>', openIdx + 9);
+            if (cdataEnd === -1) break;
+            const cdata = xml.slice(openIdx + 9, cdataEnd);
+            const top = stack[stack.length - 1];
+            if (top) {
+                top['__cdata'] = (top['__cdata'] || '') + cdata;
+                top['#text'] = (top['#text'] || '') + cdata;
+            }
+            i = cdataEnd + 3;
+            continue;
+        }
+
+        // Comment <!-- ... -->
+        if (xml.startsWith('<!--', openIdx)) {
+            const commentEnd = xml.indexOf('-->', openIdx + 4);
+            i = commentEnd === -1 ? len : commentEnd + 3;
+            continue;
+        }
+
+        // XML declaration / DOCTYPE <?xml ... ?> or <!DOCTYPE ...>
+        if (xml[openIdx + 1] === '?' || xml[openIdx + 1] === '!') {
+            const piEnd = xml.indexOf('>', openIdx);
+            i = piEnd === -1 ? len : piEnd + 1;
+            continue;
+        }
+
+        // Close tag </tag>
+        if (xml[openIdx + 1] === '/') {
+            const closeEnd = xml.indexOf('>', openIdx + 2);
+            if (closeEnd === -1) break;
+            if (stack.length > 1) stack.pop();
+            i = closeEnd + 1;
+            continue;
+        }
+
+        // Open tag <tag attr="val"> or <tag />
+        const closeAngle = xml.indexOf('>', openIdx + 1);
+        if (closeAngle === -1) break;
+
+        const isSelfClosing = xml[closeAngle - 1] === '/';
+        const tagContent = xml.slice(openIdx + 1, isSelfClosing ? closeAngle - 1 : closeAngle).trim();
+
+        const firstSpace = tagContent.search(/\s/);
+        const tagName = firstSpace === -1 ? tagContent : tagContent.slice(0, firstSpace);
+
+        const node = {};
+        if (firstSpace !== -1) {
+            const attrStr = tagContent.slice(firstSpace).trim();
+            const attrRegex = /([a-zA-Z0-9_:-]+)\s*=\s*(["'])([\s\S]*?)\2/g;
+            let m;
+            while ((m = attrRegex.exec(attrStr)) !== null) {
+                node[m[1]] = m[3];
+            }
+        }
+
+        const parent = stack[stack.length - 1];
+        if (parent[tagName]) {
+            if (!Array.isArray(parent[tagName])) {
+                parent[tagName] = [parent[tagName]];
+            }
+            parent[tagName].push(node);
+        } else {
+            parent[tagName] = node;
+        }
+
+        // Stop nodes: for summary/description/content, capture raw inner content directly
+        const bareTag = (tagName.includes(':') ? tagName.split(':').pop() : tagName).toLowerCase();
+        if (!isSelfClosing && STOP_NODES.has(bareTag)) {
+            const endTag = '</' + tagName + '>';
+            let endIdx = xml.indexOf(endTag, closeAngle + 1);
+            if (endIdx === -1) {
+                const lowerXml = xml.slice(closeAngle + 1).toLowerCase();
+                const lowerEnd = lowerXml.indexOf('</' + tagName.toLowerCase() + '>');
+                if (lowerEnd !== -1) endIdx = closeAngle + 1 + lowerEnd;
+            }
+            if (endIdx !== -1) {
+                let raw = xml.slice(closeAngle + 1, endIdx).trim();
+                if (raw.startsWith('<![CDATA[') && raw.endsWith(']]>')) {
+                    const cdata = raw.slice(9, -3);
+                    node['__cdata'] = cdata;
+                    node['#text'] = cdata;
+                } else {
+                    node['__cdata'] = raw;
+                    node['#text'] = raw;
+                }
+                i = endIdx + endTag.length;
+                continue;
+            }
+        }
+
+        if (!isSelfClosing) {
+            stack.push(node);
+        }
+        i = closeAngle + 1;
+    }
+
+    return root;
+}
+
+// ---------------------------------------------------------------------------
+// Text & XML Parsing Helpers
+// ---------------------------------------------------------------------------
+const asArray = v => v == null ? [] : Array.isArray(v) ? v : [v];
+const xmlText = v => v == null ? '' : typeof v === 'string' ? v : Array.isArray(v) ? v.map(xmlText).filter(Boolean).join(' ') : String(v['#text'] || v.__cdata || '');
+const xmlHtml = v => v == null ? '' : typeof v === 'string' ? v : Array.isArray(v) ? v.map(xmlHtml).filter(Boolean).join('') : String(v.__cdata || v['#text'] || '');
+
+const decodeXmlEntities = str => (str || '').replace(/&amp;#160;/g, '&#160;').replace(/&(#x?[0-9a-f]+|[a-z]+);/gi, (m, c) => {
+    if (c[0] === '#') {
+        const hex = c[1] === 'x' || c[1] === 'X';
+        return String.fromCodePoint(parseInt(hex ? c.slice(2) : c.slice(1), hex ? 16 : 10));
+    }
+    return ENTITIES[c.toLowerCase()] || m;
+});
+
+function cleanText(str) {
+    return decodeXmlEntities(str || '')
+        .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+        .replace(/\s*['"`]*\s*UNIQ--[\w-]+-QINU\s*['"`]*\s*/g, ' ')
+        .replace(/\s+/g, ' ').trim();
+}
+
+function truncateSentences(text, sentenceCount) {
+    if (!sentenceCount || !text) return text;
+    const segmenter = new Intl.Segmenter(undefined, { granularity: 'sentence' });
+    let count = 0;
+    let truncated = '';
+    for (const { segment } of segmenter.segment(text)) {
+        truncated += segment;
+        if (segment.trim() && ++count >= sentenceCount) break;
+    }
+    return truncated.trim() || text;
+}
+
 function sanitizeHref(href, baseUrl) {
     try {
         const u = new URL(href, baseUrl || undefined);
@@ -141,13 +226,6 @@ function sanitizeHref(href, baseUrl) {
     } catch { }
     return '';
 }
-
-// ---------------------------------------------------------------------------
-// XML Parsing helpers
-// ---------------------------------------------------------------------------
-const asArray = v => v == null ? [] : Array.isArray(v) ? v : [v];
-const xmlText = v => v == null ? '' : typeof v === 'string' ? v : Array.isArray(v) ? v.map(xmlText).filter(Boolean).join(' ') : String(v['#text'] || v.__cdata || '');
-const xmlHtml = v => v == null ? '' : typeof v === 'string' ? v : Array.isArray(v) ? v.map(xmlHtml).filter(Boolean).join('') : String(v.__cdata || v['#text'] || '');
 
 function resolveFeedLink(linkNode, baseUrl = '') {
     for (const link of asArray(linkNode)) {
@@ -158,7 +236,7 @@ function resolveFeedLink(linkNode, baseUrl = '') {
     return '';
 }
 
-const parseFeedItemBase = (itemNode, feedBaseUrl) => {
+function parseFeedItemBase(itemNode, feedBaseUrl) {
     const link = resolveFeedLink(itemNode.link, feedBaseUrl);
     return {
         title: xmlText(itemNode.title).replace(/<[^>]+>/g, '').trim(),
@@ -167,317 +245,274 @@ const parseFeedItemBase = (itemNode, feedBaseUrl) => {
         publishedAt: xmlText(itemNode.updated || itemNode.published || itemNode.pubDate).trim(),
         rawContent: xmlHtml(itemNode.summary || itemNode.content || itemNode.description)
     };
-};
-
-const ENTITIES = {
-    nbsp: ' ', hellip: '…', mdash: '—', ndash: '–', lsquo: '‘', rsquo: '’',
-    ldquo: '“', rdquo: '”', laquo: '«', raquo: '»', apos: "'", amp: '&', lt: '<', gt: '>', quot: '"'
-};
-const decodeXmlEntities = str => (str || '').replace(/&amp;#160;/g, '&#160;').replace(/&(#x?[0-9a-f]+|[a-z]+);/gi, (m, c) => {
-    if (c[0] === '#') {
-        const hex = c[1] === 'x' || c[1] === 'X';
-        return String.fromCodePoint(parseInt(hex ? c.slice(2) : c.slice(1), hex ? 16 : 10));
-    }
-    return ENTITIES[c.toLowerCase()] || m;
-});
-
-class FeedItemParser {
-    constructor(base, sourceKey) {
-        this.base = base;
-        this.sourceKey = sourceKey;
-        this.rawContent = base.rawContent;
-        this.sentences = 5;
-        this.notiTitlePre = '';
-        this.title = FeedItemParser.cleanText(base.title);
-        this.cleanedContent = FeedItemParser.cleanText(this.rawContent);
-    }
-
-    static cleanText(str) {
-        return decodeXmlEntities(str || '')
-            .replace(/[\u0000-\u001f\u007f]+/g, ' ')
-            .replace(/\s*['"`]*\s*UNIQ--[\w-]+-QINU\s*['"`]*\s*/g, ' ')
-            .replace(/\s+/g, ' ').trim();
-    }
-
-    // HTMLRewriter callback entries
-    element(el) {
-        this.handleElement(el);
-    }
-
-    text(txt) {
-        this.handleText(txt);
-    }
-
-    // Default implementations for sanitization/extraction
-    handleElement(el) {
-        const tag = el.tagName.toLowerCase();
-        const baseUrl = this.base.link;
-
-        if ((tag === 'img' || tag === 'media:content' || tag === 'media:thumbnail') && !this.imageUrl) {
-            const src = el.getAttribute('src') || el.getAttribute('url');
-            if (src) this.imageUrl = toAbsoluteUrl(src, baseUrl);
-        }
-
-        if (DROP_TAGS.has(tag) || (tag === 'span' && el.getAttribute('typeof') === 'mw:File')) {
-            el.remove();
-            if (tag !== 'img' && tag !== 'link') {
-                this.dropDepth++;
-                el.onEndTag(() => this.dropDepth--);
-            }
-            return;
-        }
-
-        if (UNWRAP_TAGS.has(tag)) return el.removeAndKeepContent();
-
-        DROP_ATTRIBUTES.forEach(name => el.removeAttribute(name));
-
-        if (tag === 'a') {
-            const href = sanitizeHref(el.getAttribute('href'), baseUrl);
-            if (href) el.setAttribute('href', href);
-        }
-    }
-
-    handleText(txt) {
-        if (this.dropDepth > 0) return;
-        this.textParts.push(txt.text);
-    }
-
-    async parseHtml(html) {
-        try {
-            return (await new HTMLRewriter()
-                .on('*', {
-                    element: el => this.element(el),
-                    text: txt => this.text(txt)
-                })
-                .transform(new Response(html, { headers: { 'Content-Type': 'text/html; charset=utf-8' } }))
-                .text() || '').trim();
-        } catch {
-            return '';
-        }
-    }
-
-    // Orchestrator: Runs the parser pipeline
-    async parse() {
-        const { content, text, imageUrl, title } = await this.extract(this.cleanedContent);
-        const item = this.format(content, text, imageUrl, title ?? this.title);
-        return this.postprocessItem(item);
-    }
-
-    // Hook 1: Run parser / sanitizer
-    async extract(html) {
-        this.dropDepth = 0;
-        this.textParts = [];
-        this.imageUrl = '';
-
-        const content = await this.parseHtml(html);
-        const text = FeedItemParser.cleanText(this.textParts.join(''));
-        return { content, text, imageUrl: this.imageUrl, title: null };
-    }
-
-    // Hook 2: Assemble notification and body payload
-    format(content, text, imageUrl, title) {
-        let body = text;
-        if (this.sentences > 0 && body) {
-            const segmenter = new Intl.Segmenter(undefined, { granularity: 'sentence' });
-            let count = 0;
-            let truncated = '';
-            for (const { segment } of segmenter.segment(body)) {
-                truncated += segment;
-                if (segment.trim() && ++count >= this.sentences) break;
-            }
-            body = truncated.trim();
-        }
-        if (!body) body = title;
-
-        return {
-            sourceKey: this.sourceKey,
-            title,
-            link: this.base.link,
-            rawContent: this.rawContent,
-            content,
-            notiTitle: this.notiTitlePre ? `${this.notiTitlePre} ${title}` : title,
-            notiBody: body,
-            imageUrl,
-            itemId: this.base.itemId,
-            publishedAt: this.base.publishedAt
-        };
-    }
-
-    // Hook 3: Final modification hook (e.g. set prefixes)
-    postprocessItem(item) {
-        return item;
-    }
 }
 
-class IthomeFeedItemParser extends FeedItemParser {
-    async parse() {
-        return {
-            sourceKey: this.sourceKey, title: this.title,
-            link: this.base.link, rawContent: this.title, content: '',
-            notiTitle: '[IThome]', notiBody: this.title, imageUrl: '',
-            itemId: this.base.itemId, publishedAt: this.base.publishedAt
-        };
-    }
-}
+// ---------------------------------------------------------------------------
+// Feed Item Extractors
+// ---------------------------------------------------------------------------
+async function extractStandardFeedItem(base, sourceKey, options = {}) {
+    const { sentences = 5, notiPrefix = '', emptyContent = false, maxLi = Infinity } = options;
+    let imageUrl = '';
+    const textParts = [];
+    let dropDepth = 0;
+    let liCount = 0;
 
-class PotdFeedItemParser extends FeedItemParser {
-    constructor(base, sourceKey) {
-        super(base, sourceKey);
-        this.sentences = 1;
-    }
+    const cleanedContent = cleanText(base.rawContent);
+    const transformed = await new HTMLRewriter()
+        .on('*', {
+            element(el) {
+                const tag = el.tagName.toLowerCase();
+                const baseUrl = base.link;
 
-    postprocessItem(item) {
-        return {
-            ...item,
-            notiTitle: '[Potd]',
-            content: ''
-        };
-    }
-}
-
-class OnThisDayFeedItemParser extends FeedItemParser {
-    constructor(base, sourceKey) {
-        super(base, sourceKey);
-        this.sentences = 0;
-    }
-
-    handleElement(el) {
-        const tag = el.tagName.toLowerCase();
-        const baseUrl = this.base.link;
-
-        if (tag === 'p') {
-            if (!this.firstPDone) {
-                this.insideP = true;
-                el.onEndTag(() => {
-                    this.insideP = false;
-                    this.pTitle = this.pTitle.replace(/\s+/g, ' ').trim();
-                    this.firstPDone = true;
-                });
-            }
-        } else if (tag === 'img') {
-            const src = el.getAttribute('src') || el.getAttribute('url');
-            if (src && !this.imageUrl) {
-                this.imageUrl = toAbsoluteUrl(src, baseUrl);
-            }
-        } else if (tag === 'li') {
-            this.currentLiHtml = '';
-            this.insideLi = true;
-            el.onEndTag(() => {
-                this.insideLi = false;
-                const text = this.currentLiHtml.replace(/\s+/g, ' ').trim();
-                if (/pictured|depicted/i.test(text) || !this.selectedLiText) {
-                    this.selectedLiText = text;
+                if ((tag === 'img' || tag === 'media:content' || tag === 'media:thumbnail') && !imageUrl) {
+                    const src = el.getAttribute('src') || el.getAttribute('url');
+                    if (src) imageUrl = toAbsoluteUrl(src, baseUrl);
                 }
-            });
-        } else if (tag === 'a') {
-            const href = el.getAttribute('href');
-            const absHref = href ? toAbsoluteUrl(href, baseUrl) : '';
-            if (href) {
-                el.setAttribute('href', absHref);
+
+                if (tag === 'li' && maxLi < Infinity) {
+                    if (liCount >= maxLi) {
+                        el.remove();
+                        dropDepth++;
+                        el.onEndTag(() => dropDepth--);
+                        return;
+                    }
+                    el.onEndTag(() => { liCount++; });
+                }
+
+                if (DROP_TAGS.has(tag) || (tag === 'span' && el.getAttribute('typeof') === 'mw:File')) {
+                    el.remove();
+                    if (tag !== 'img' && tag !== 'link') {
+                        dropDepth++;
+                        el.onEndTag(() => dropDepth--);
+                    }
+                    return;
+                }
+
+                if (UNWRAP_TAGS.has(tag)) return el.removeAndKeepContent();
+
+                for (const name of Array.from(el.attributes, ([attrName]) => attrName)) {
+                    if (name.startsWith('on') || DROP_ATTRIBUTES.has(name)) el.removeAttribute(name);
+                }
+
+                if (tag === 'a') {
+                    const href = sanitizeHref(el.getAttribute('href'), baseUrl);
+                    if (href) el.setAttribute('href', href);
+                }
+            },
+            text(txt) {
+                if (dropDepth > 0) return;
+                textParts.push(txt.text);
             }
-            if (this.insideLi) {
-                this.currentLiHtml += `<a href="${absHref}">`;
-                el.onEndTag(() => {
-                    this.currentLiHtml += '</a>';
-                });
-            }
-        }
-    }
+        })
+        .transform(new Response(cleanedContent, { headers: { 'Content-Type': 'text/html; charset=utf-8' } }))
+        .text().catch(() => '');
 
-    handleText(txt) {
-        if (this.insideLi) {
-            this.currentLiHtml += txt.text;
-        } else if (this.insideP && !this.firstPDone) {
-            this.pTitle += txt.text;
-        }
-    }
+    const title = cleanText(base.title);
+    const rawText = cleanText(textParts.join(''));
+    const body = (sentences > 0 ? truncateSentences(rawText, sentences) : rawText) || title;
 
-    async extract(html) {
-        this.pTitle = '';
-        this.firstPDone = false;
-        this.currentLiHtml = '';
-        this.insideLi = false;
-        this.insideP = false;
-        this.selectedLiText = '';
-        this.imageUrl = '';
+    return {
+        sourceKey,
+        title,
+        link: base.link,
+        rawContent: base.rawContent,
+        content: emptyContent ? '' : (transformed || '').trim(),
+        notiTitle: notiPrefix ? `${notiPrefix} ${title}`.trim() : title,
+        notiBody: body,
+        imageUrl,
+        itemId: base.itemId,
+        publishedAt: base.publishedAt
+    };
+}
 
-        await this.parseHtml(html);
-
-        const cleanedTitle = FeedItemParser.cleanText(this.pTitle) || this.title;
-        const text = FeedItemParser.cleanText(this.selectedLiText.replace(/<[^>]+>/g, ''));
-        return { content: this.selectedLiText, text, imageUrl: this.imageUrl, title: cleanedTitle };
-    }
-
-    postprocessItem(item) {
+const SOURCE_EXTRACTORS = {
+    'ithome': (base, sourceKey) => {
+        const title = cleanText(base.title);
+        const cleanDesc = cleanText(base.rawContent?.replace(/<[^>]+>/g, ' ') || '');
         return {
-            ...item,
-            notiTitle: `[Otd] ${item.title}`
+            sourceKey,
+            title,
+            link: base.link,
+            rawContent: title,
+            content: '',
+            description: cleanDesc,
+            notiTitle: '[IThome]',
+            notiBody: title,
+            imageUrl: '',
+            itemId: base.itemId,
+            publishedAt: base.publishedAt
         };
-    }
-}
+    },
 
-class DoYouKnowFeedItemParser extends FeedItemParser {
-    constructor(base, sourceKey) {
-        super(base, sourceKey);
-        this.sentences = 0;
-        this.notiTitlePre = '[Dyk]';
-    }
+    'picture of the day': async (base, sourceKey) => {
+        const item = await extractStandardFeedItem(base, sourceKey, { sentences: 1, emptyContent: true });
+        item.notiTitle = '[Potd]';
+        return item;
+    },
 
-    handleElement(el) {
-        const tag = el.tagName.toLowerCase();
-        if (tag === 'li') {
-            if (this.liCount >= 3) {
-                el.remove();
-                this.dropDepth++;
-                el.onEndTag(() => this.dropDepth--);
-                return;
-            }
-            el.onEndTag(() => {
-                this.liCount++;
-            });
-        }
-        super.handleElement(el);
-    }
+    'on this day': async (base, sourceKey) => {
+        let pTitle = '';
+        let firstPDone = false;
+        let insideP = false;
+        let currentLiHtml = '';
+        let insideLi = false;
+        let selectedLiText = '';
+        let imageUrl = '';
+        const baseUrl = base.link;
 
-    async extract(html) {
-        this.liCount = 0;
-        return super.extract(html);
-    }
-}
+        await new HTMLRewriter()
+            .on('p', {
+                element(el) {
+                    if (!firstPDone) {
+                        insideP = true;
+                        el.onEndTag(() => {
+                            insideP = false;
+                            pTitle = pTitle.replace(/\s+/g, ' ').trim();
+                            firstPDone = true;
+                        });
+                    }
+                },
+                text(txt) {
+                    if (insideP && !firstPDone) pTitle += txt.text;
+                }
+            })
+            .on('img', {
+                element(el) {
+                    const src = el.getAttribute('src') || el.getAttribute('url');
+                    if (src && !imageUrl) imageUrl = toAbsoluteUrl(src, baseUrl);
+                }
+            })
+            .on('li', {
+                element(el) {
+                    currentLiHtml = '';
+                    insideLi = true;
+                    el.onEndTag(() => {
+                        insideLi = false;
+                        const text = currentLiHtml.replace(/\s+/g, ' ').trim();
+                        if (/pictured|depicted/i.test(text) || !selectedLiText) {
+                            selectedLiText = text;
+                        }
+                    });
+                },
+                text(txt) {
+                    if (insideLi) currentLiHtml += txt.text;
+                }
+            })
+            .on('a', {
+                element(el) {
+                    const href = sanitizeHref(el.getAttribute('href'), baseUrl);
+                    if (href) el.setAttribute('href', href);
+                    if (insideLi && href) {
+                        currentLiHtml += `<a href="${href}">`;
+                        el.onEndTag(() => { currentLiHtml += '</a>'; });
+                    }
+                }
+            })
+            .transform(new Response(cleanText(base.rawContent), { headers: { 'Content-Type': 'text/html; charset=utf-8' } }))
+            .text().catch(() => '');
 
-class SspaiFeedItemParser extends FeedItemParser {
-    constructor(base, sourceKey) {
-        super(base, sourceKey);
-        this.notiTitlePre = '[Pai]';
-    }
-}
+        const baseTitle = cleanText(base.title);
+        const title = cleanText(pTitle) || baseTitle;
+        const text = cleanText(selectedLiText.replace(/<[^>]+>/g, ''));
 
-const FEED_ITEM_PARSERS = {
-    'ithome': IthomeFeedItemParser,
-    'picture of the day': PotdFeedItemParser,
-    'on this day': OnThisDayFeedItemParser,
-    'do you know': DoYouKnowFeedItemParser,
-    'sspai': SspaiFeedItemParser
+        return {
+            sourceKey,
+            title,
+            link: base.link,
+            rawContent: base.rawContent,
+            content: selectedLiText,
+            notiTitle: `[Otd] ${title}`,
+            notiBody: text || title,
+            imageUrl,
+            itemId: base.itemId,
+            publishedAt: base.publishedAt
+        };
+    },
+
+    'do you know': (base, sourceKey) =>
+        extractStandardFeedItem(base, sourceKey, { sentences: 0, notiPrefix: '[Dyk]', maxLi: 3 }),
+
+    'sspai': (base, sourceKey) =>
+        extractStandardFeedItem(base, sourceKey, { notiPrefix: '[Pai]' })
 };
 
 async function parseFeedItem(itemNode, feedBaseUrl, source) {
-    const sourceKey = (source?.sourceKey || '').toLowerCase();
     const base = parseFeedItemBase(itemNode, feedBaseUrl);
-    const ParserClass = FEED_ITEM_PARSERS[sourceKey] || FeedItemParser;
-    return new ParserClass(base, sourceKey).parse();
+    const sourceKey = (source?.sourceKey || '').toLowerCase();
+    const extractor = SOURCE_EXTRACTORS[sourceKey] || extractStandardFeedItem;
+    return extractor(base, sourceKey);
 }
 
 async function parseFeedItems(feedText, source = null) {
-    const parsed = FEED_XML_PARSER.parse(feedText);
+    const parsed = parseXmlToAst(feedText);
     const root = parsed.feed || parsed.rss?.channel;
     if (!root) return [];
 
     const baseUrl = resolveFeedLink(root.link || root.atomLink);
-    const items = (await Promise.all(asArray(root.entry || root.item || []).map(n => parseFeedItem(n, baseUrl, source))));
-    return items.sort((a, b) => Date.parse(a.publishedAt || 0) - Date.parse(b.publishedAt || 0));
+    const items = await Promise.all(asArray(root.entry || root.item || []).map(n => parseFeedItem(n, baseUrl, source)));
+    return items.sort((a, b) => (Date.parse(a.publishedAt) || 0) - (Date.parse(b.publishedAt) || 0));
 }
 
-const buildNotificationPayload = (item) => {
+// ---------------------------------------------------------------------------
+// Default Sources Configuration
+// ---------------------------------------------------------------------------
+const DEFAULT_RSS_SOURCES = [
+    {
+        sourceKey: 'picture of the day',
+        feedUrl: 'https://en.wikipedia.org/w/api.php?action=featuredfeed&feed=potd&feedformat=atom',
+        crons: ['0 1 * * *']
+    },
+    {
+        sourceKey: 'on this day',
+        feedUrl: 'https://en.wikipedia.org/w/api.php?action=featuredfeed&feed=onthisday&feedformat=atom',
+        crons: ['0 1 * * *']
+    },
+    {
+        sourceKey: 'do you know',
+        feedUrl: 'https://zh.wikipedia.org/w/api.php?action=featuredfeed&feed=dyk&feedformat=atom',
+        crons: ['0 1 * * *']
+    },
+    {
+        sourceKey: 'sspai',
+        feedUrl: 'https://sspai.com/feed',
+        crons: ['0 0,4,8,12 * * *']
+    },
+    {
+        sourceKey: 'ithome',
+        feedUrl: 'https://www.ithome.com/rss/',
+        ignore: [
+            '车', '智驾', '纯电', '混动', '奇瑞', '小鹏', '蔚来', '理想', '比亚迪', '零跑', '吉利', '极氪', '领克', '长城', '法拉第未来', '问界', '智界', '尊界', '享界', '岚图', '追觅', '保时捷', '券', '补贴', '国补', '立减', '红包', '降价', '到手价', '促销', '月卡', '年卡', '电影', '快手', '抖音', '微博', '荣耀', '显示器', '风冷', '水冷'
+        ],
+        ai: [
+            '!导购',
+            '!造谣',
+            '!电商',
+            '!娱乐八卦',
+            '!IT早报',
+        ],
+        push: ['苹果', '微软', '谷歌', '英伟达', 'AI', '人工智能'],
+        crons: ['0 0,4,8,12 * * *']
+    }
+];
+
+// ---------------------------------------------------------------------------
+// Unified Subscriptions & Push Dispatch
+// ---------------------------------------------------------------------------
+function getAppBaseUrl(env) {
+    const raw = env?.APP_BASE_URL || 'https://attention.debeetle.cn.eu.org';
+    return raw.replace(/\/+$/, '');
+}
+
+const buildNotificationPayload = (item, env = null) => {
+    const baseUrl = getAppBaseUrl(env);
+    let navigate = `${baseUrl}/`;
+    if (item.link) {
+        if (item.link.startsWith(baseUrl)) {
+            navigate = item.link;
+        } else {
+            navigate = `${baseUrl}/?open=${encodeURIComponent(item.link)}`;
+        }
+    }
     return {
         web_push: 8030,
         notification: {
@@ -485,111 +520,242 @@ const buildNotificationPayload = (item) => {
             body: item.notiBody || '',
             silent: false,
             app_badge: '1',
-            ...(item.link ? { navigate: item.link } : {})
+            navigate
         }
     };
 };
 
-const Store = {
-    deriveKey: item => item.itemId || item.link || `${item.title}::${item.publishedAt || ''}`,
-    getPointer: (env, sourceKey) => env.SUBS.get(`pointer:${sourceKey}`),
-    setPointer: (env, sourceKey, key) => env.SUBS.put(`pointer:${sourceKey}`, key),
-    getHistory: async env => JSON.parse(await env.SUBS.get(HISTORY_KEY) || '[]'),
-    saveHistory: (env, history) => env.SUBS.put(HISTORY_KEY, JSON.stringify(history))
-};
+async function listSubscriptions(env) {
+    const { keys } = await env.SUBS.list();
+    const out = [];
+    for (const { name } of keys) {
+        if (name === HISTORY_KEY || name.startsWith('pointer:')) continue;
+        try {
+            const raw = await env.SUBS.get(name);
+            if (!raw) continue;
+            const parsed = JSON.parse(raw);
+            if (parsed.sub?.endpoint) {
+                out.push(parsed.sub);
+            } else if (parsed.iv && parsed.ct) {
+                const decrypted = JSON.parse(await aesGcmDecrypt(env.SUBS_ENC_KEY, parsed.iv, parsed.ct));
+                if (decrypted.sub?.endpoint) out.push(decrypted.sub);
+            }
+        } catch { }
+    }
+    return out;
+}
 
-const getUnseenItems = (sourceKey, items, lastKey = '', historyIds = null) => {
+async function sendToAllSubscriptions(env, payload, subs = null) {
+    subs = subs || await listSubscriptions(env);
+    const results = { total: subs.length, sent: 0, failed: 0, errors: [] };
+    for (const sub of subs) {
+        try {
+            await sendNotification(sub, JSON.stringify(payload));
+            results.sent++;
+        } catch (e) {
+            results.failed++;
+            results.errors.push({ endpoint: sub.endpoint, error: e?.message || String(e) });
+            if (e?.status === 404 || e?.status === 410) {
+                const key = await sha256hex(sub.endpoint);
+                await env.SUBS.delete(key).catch(() => {});
+            }
+        }
+    }
+    return results;
+}
+
+// ---------------------------------------------------------------------------
+// Ingestion Pipeline (Storage, AI Reranking & Push)
+// ---------------------------------------------------------------------------
+function deriveItemKey(item) {
+    return item.itemId || item.link || `${item.title}::${item.publishedAt || ''}`;
+}
+
+function filterUnseenItems(sourceKey, items, lastKey = '', historyIds = null) {
     const list = asArray(items).filter(Boolean);
-    const idx = lastKey ? list.findIndex(it => Store.deriveKey(it) === lastKey) : -1;
-    if (idx >= 0) return list.slice(idx + 1);
+    if (lastKey) {
+        const idx = list.findIndex(it => deriveItemKey(it) === lastKey);
+        if (idx >= 0) return list.slice(idx + 1);
+    }
     const now = Date.now();
     return list.filter(it => {
-        const k = Store.deriveKey(it);
+        const k = deriveItemKey(it);
         const pub = it.publishedAt ? Date.parse(it.publishedAt) : NaN;
         return k && !historyIds?.has(`${sourceKey}:${k}`) && (!Number.isFinite(pub) || (now - pub) <= HISTORY_RETENTION_MS);
     });
-};
+}
 
-async function processFeedItems(env, source, items, opts = {}) {
-    const lastKey = opts.lastItemKey || await Store.getPointer(env, source.sourceKey) || '';
-    const history = await Store.getHistory(env);
-    const historyIds = new Set(history.map(it => it.id));
-
-    const unseen = getUnseenItems(source.sourceKey, items, lastKey, historyIds);
-    const results = { sourceKey: source.sourceKey, total: unseen.length, processed: 0, sent: 0, failed: 0, errors: [] };
-    if (!unseen.length) return results;
-
-    const cfg = DEFAULT_RSS_SOURCES.find(f => f.sourceKey === source.sourceKey);
-    const newItems = [], pushItems = [];
-    let latestKey = null;
-
-    const scores = new Map();
-    if (cfg?.query && env?.AI && unseen.length > 0) {
-        try {
-            const contexts = unseen.map(it => ({ text: `${it.title || ''} ${it.notiBody || it.description || ''}`.slice(0, 500) }));
-            const rankRes = await env.AI.run('@cf/baai/bge-reranker-base', { query: cfg.query, contexts });
-            for (const r of rankRes || []) scores.set(r.index, r.score);
-        } catch (e) {
-            console.error('AI rerank failed', e);
+function splitAiRules(aiRules = []) {
+    const posRules = [];
+    const negRules = [];
+    for (const raw of aiRules) {
+        const r = String(raw || '').trim();
+        if (!r) continue;
+        if (r.startsWith('!') || r.startsWith('-')) {
+            const rule = r.slice(1).trim();
+            if (rule) negRules.push(rule);
+        } else {
+            const rule = r.replace(/^\+/, '').trim();
+            if (rule) posRules.push(rule);
         }
     }
+    return { posRules, negRules };
+}
 
-    for (let i = 0; i < unseen.length; i++) {
-        const item = unseen[i];
-        const key = Store.deriveKey(item);
+async function rankItemsWithAI(env, query, items) {
+    const scores = new Map();
+    if (!query || !env?.AI || !items.length) return scores;
+    try {
+        const CHUNK_SIZE = 25;
+        for (let i = 0; i < items.length; i += CHUNK_SIZE) {
+            const chunk = items.slice(i, i + CHUNK_SIZE);
+            const contexts = chunk.map(it => ({
+                text: (it.title || '').trim() || 'Untitled'
+            }));
+            const rankRes = await env.AI.run('@cf/baai/bge-reranker-base', { query, contexts });
+            const list = Array.isArray(rankRes) ? rankRes : (rankRes?.response || rankRes?.result || []);
+            for (const r of list) {
+                const idx = typeof r?.index === 'number' ? r.index : r?.id;
+                if (typeof idx === 'number' && typeof r?.score === 'number') {
+                    scores.set(i + idx, r.score);
+                }
+            }
+        }
+    } catch (e) {
+        console.error(`[AI Rerank] Failed for "${query}":`, e);
+    }
+    return scores;
+}
+
+async function evaluateItemsWithAI(env, aiRules, items) {
+    if (!aiRules?.length || !items.length || !env?.AI) return items.map(() => true);
+    const { posRules, negRules } = splitAiRules(aiRules);
+    if (!posRules.length && !negRules.length) return items.map(() => true);
+
+    const [posScoresList, negScoresList] = await Promise.all([
+        Promise.all(posRules.map(rule => rankItemsWithAI(env, rule, items))),
+        Promise.all(negRules.map(rule => rankItemsWithAI(env, rule, items)))
+    ]);
+
+    const POS_THRESHOLD = 0.20;
+    const NEG_THRESHOLD = 0.35;
+
+    return items.map((_, idx) => {
+        let maxPos = 0;
+        for (const scores of posScoresList) {
+            const s = scores.get(idx) ?? 0;
+            if (s > maxPos) maxPos = s;
+        }
+        const passPos = posRules.length === 0 || maxPos >= POS_THRESHOLD;
+
+        let maxNeg = 0;
+        for (const scores of negScoresList) {
+            const s = scores.get(idx) ?? 0;
+            if (s > maxNeg) maxNeg = s;
+        }
+        const isBlocked = negRules.length > 0 && maxNeg >= NEG_THRESHOLD;
+
+        return passPos && (!isBlocked || (posRules.length > 0 && (maxPos - maxNeg) > 0.15));
+    });
+}
+
+async function ingestSourceFeed(env, source, itemsOrText, opts = {}) {
+    const items = typeof itemsOrText === 'string'
+        ? await parseFeedItems(itemsOrText, source)
+        : asArray(itemsOrText);
+
+    const sourceKey = source.sourceKey || 'unknown';
+    const results = { sourceKey, total: items.length, processed: 0, sent: 0, failed: 0, errors: [] };
+    if (!items.length) return results;
+
+    const lastKey = opts.lastItemKey || await env.SUBS.get(`pointer:${sourceKey}`) || '';
+    const history = JSON.parse(await env.SUBS.get(HISTORY_KEY) || '[]');
+    const historyIds = new Set(history.map(it => it.id));
+
+    const unseen = filterUnseenItems(sourceKey, items, lastKey, historyIds);
+    results.total = unseen.length;
+    if (!unseen.length) return results;
+
+    const cfg = DEFAULT_RSS_SOURCES.find(f => f.sourceKey.toLowerCase() === sourceKey.toLowerCase());
+    const latestKey = deriveItemKey(unseen[unseen.length - 1]) || null;
+
+    // Stage 1: Fast ignore filtering
+    const candidates = [];
+    for (const item of unseen) {
+        const key = deriveItemKey(item);
         if (!key) continue;
-        latestKey = key;
+        const titleText = (item.title || '').toLowerCase();
+        if (cfg?.ignore?.length && cfg.ignore.some(kw => titleText.includes(kw.toLowerCase()))) {
+            continue;
+        }
+        candidates.push(item);
+    }
 
-        const score = scores.get(i);
-        if (cfg?.query && score !== undefined && score < (cfg.minScore ?? 0)) continue;
+    // Stage 2: AI evaluation
+    let passedItems = candidates;
+    if (cfg?.ai?.length && candidates.length) {
+        const passFlags = await evaluateItemsWithAI(env, cfg.ai, candidates);
+        passedItems = candidates.filter((_, idx) => passFlags[idx]);
+    }
 
+    const newItems = [];
+    const pushItems = [];
+
+    for (const item of passedItems) {
+        const key = deriveItemKey(item);
         const notiBody = item.notiBody || item.title || '';
-        const filterText = `${item.title} ${notiBody}`.toLowerCase();
+        const titleText = (item.title || '').toLowerCase();
+        const bodyText = (notiBody || '').toLowerCase();
+
         const historyItem = {
-            id: `${source.sourceKey}:${key}`,
-            sourceKey: source.sourceKey,
+            id: `${sourceKey}:${key}`,
+            sourceKey,
             itemId: item.itemId || key,
-            title: item.title || '', content: item.content || '', link: item.link || '',
-            imageUrl: item.imageUrl || '', publishedAt: item.publishedAt || '',
-            description: notiBody, notiTitle: item.notiTitle || '', notiBody,
+            title: item.title || '',
+            content: item.content || '',
+            link: item.link || '',
+            imageUrl: item.imageUrl || '',
+            publishedAt: item.publishedAt || '',
+            description: notiBody,
+            notiTitle: item.notiTitle || '',
+            notiBody,
             createdAt: new Date().toISOString()
         };
 
         newItems.push(historyItem);
         results.processed++;
 
-        if (!cfg?.push?.length || cfg.push.some(kw => filterText.includes(kw.toLowerCase()))) {
+        // Stage 3: Push filtering
+        if (!cfg?.push?.length || cfg.push.some(kw => titleText.includes(kw.toLowerCase()) || bodyText.includes(kw.toLowerCase()))) {
             pushItems.push(historyItem);
         }
     }
 
     if (newItems.length) {
-        const now = Date.now(), newIds = new Set(newItems.map(h => h.id));
-        const next = [...newItems.reverse(), ...history.filter(it => !newIds.has(it.id) && (now - Date.parse(it.createdAt)) <= HISTORY_RETENTION_MS)].slice(0, HISTORY_LIMIT);
-        await Store.saveHistory(env, next);
+        const now = Date.now();
+        const newIds = new Set(newItems.map(h => h.id));
+        const nextHistory = [
+            ...newItems.toReversed(),
+            ...history.filter(it => !newIds.has(it.id) && (now - Date.parse(it.createdAt)) <= HISTORY_RETENTION_MS)
+        ].slice(0, HISTORY_LIMIT);
+        await env.SUBS.put(HISTORY_KEY, JSON.stringify(nextHistory));
     }
-    if ((opts.updateLastSeen ?? true) && latestKey) await Store.setPointer(env, source.sourceKey, latestKey);
+
+    if ((opts.updateLastSeen ?? true) && latestKey) {
+        await env.SUBS.put(`pointer:${sourceKey}`, latestKey);
+    }
 
     if (pushItems.length) {
         const subs = opts.subs || await listSubscriptions(env);
         for (const item of pushItems) {
-            const r = await sendToAllSubscriptions(env, buildNotificationPayload(item), subs);
+            const r = await sendToAllSubscriptions(env, buildNotificationPayload(item, env), subs);
             results.sent += r.sent || 0;
             results.failed += r.failed || 0;
             if (r.errors?.length) results.errors.push(...r.errors);
-            if (r.failed > 0) break;
         }
     }
+
     return results;
-}
-
-const processSourceItem = (env, source, item, opts = {}) =>
-    processFeedItems(env, source, [item], opts).then(r => ({ skipped: r.processed === 0, ...r }));
-
-async function processFetchedFeedText(env, source, feedText, opts = {}) {
-    const items = await parseFeedItems(feedText, source);
-    if (!items.length) return { reason: 'no_items', sourceKey: source.sourceKey };
-    return processFeedItems(env, source, items, opts);
 }
 
 async function fetchFeedPreview(feedUrl) {
@@ -600,7 +766,7 @@ async function fetchFeedPreview(feedUrl) {
 }
 
 // ---------------------------------------------------------------------------
-// QWeather
+// QWeather Weather Alerts
 // ---------------------------------------------------------------------------
 const buildQWeatherSource = env => env.QWEATHER_LOCATION && (env.QWEATHER_PRIVATE_KEY || env.qweather_key) ? { sourceKey: 'Weather', location: env.QWEATHER_LOCATION } : null;
 
@@ -637,222 +803,92 @@ async function processQWeatherRainAlert(env) {
     const forecast = await fetchQWeatherHourlyForecast(env, source.location);
     const item = buildRainAlertItem(forecast);
     if (!item) return { skipped: true, reason: 'no_rain_6h', sourceKey: source.sourceKey };
-    return processSourceItem(env, source, item, { updateLastSeen: true });
+    return ingestSourceFeed(env, source, [item], { updateLastSeen: true });
 }
 
 // ---------------------------------------------------------------------------
-// Subscription management
+// HTTP Response & Routing Handlers
 // ---------------------------------------------------------------------------
-async function listSubscriptions(env) {
-    const { keys } = await env.SUBS.list();
-    const out = [];
-    for (const { name } of keys) {
-        if (name === 'items' || name.startsWith('pointer:')) continue;
-        try {
-            const raw = await env.SUBS.get(name);
-            if (!raw) continue;
-            const { iv, ct } = JSON.parse(raw);
-            const { sub } = JSON.parse(await aesGcmDecrypt(env.SUBS_ENC_KEY, iv, ct));
-            if (sub?.endpoint) out.push(sub);
-        } catch { }
-    }
-    return out;
-}
-
-async function sendToAllSubscriptions(env, payload, subs = null) {
-    subs = subs || await listSubscriptions(env);
-    const results = { total: subs.length, sent: 0, failed: 0, errors: [] };
-    console.log(`[Push] subs=${subs.length}, payload=${JSON.stringify(payload).slice(0, 300)}`);
-    for (const sub of subs) {
-        try { await sendNotification(sub, JSON.stringify(payload)); results.sent++; }
-        catch (e) { results.failed++; results.errors.push({ endpoint: sub.endpoint, error: e?.message || String(e) }); }
-    }
-    return results;
-}
-
-// ---------------------------------------------------------------------------
-// WebSub / Webhook verification
-// ---------------------------------------------------------------------------
-async function verifyWebhookSignature(request, rawBody, secret) {
-    if (!secret) return true;
-    const sig256 = request.headers.get('x-hub-signature-256') || request.headers.get('x-signature-sha256') || '';
-    const sig1 = request.headers.get('x-hub-signature') || request.headers.get('x-signature-sha1') || '';
-
-    if (sig256.startsWith('sha256=')) {
-        const expected = await hmacHex(secret, rawBody, 'SHA-256');
-        return safeEqual(`sha256=${expected}`, sig256);
-    }
-    if (sig1.startsWith('sha1=')) {
-        const expected = await hmacHex(secret, rawBody, 'SHA-1');
-        return safeEqual(`sha1=${expected}`, sig1);
-    }
-    return false;
-}
-
-// ---------------------------------------------------------------------------
-// Response helper
-// ---------------------------------------------------------------------------
-function json(data, status = 200, extraHeaders = {}) {
+function json(data, status = 200) {
     return new Response(JSON.stringify(data), {
         status,
-        headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...extraHeaders }
+        headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }
     });
 }
 
+async function handleConfig(request, env) {
+    return json({
+        vapidPublicKey: env.VAPID_PUBLIC_KEY || ''
+    });
+}
+
+async function handleHistory(request, env, ctx, url) {
+    const now = Date.now();
+    const rawHistory = JSON.parse(await env.SUBS.get(HISTORY_KEY) || '[]');
+    let items = rawHistory.filter(it => (now - Date.parse(it.createdAt)) <= HISTORY_RETENTION_MS);
+
+    const since = url.searchParams.get('since');
+    if (since) {
+        const sinceTime = Date.parse(since);
+        if (Number.isFinite(sinceTime)) {
+            items = items.filter(it => Date.parse(it.createdAt) > sinceTime);
+        }
+    }
+    return json({ ok: true, items });
+}
+
+async function handleSubscribe(request, env) {
+    const sub = await request.json().catch(() => null);
+    if (!sub?.endpoint) return new Response('Bad Request', { status: 400 });
+
+    const key = await sha256hex(sub.endpoint);
+    const { iv, ct } = await aesGcmEncrypt(env.SUBS_ENC_KEY, JSON.stringify({ sub, created: Date.now() }));
+    await env.SUBS.put(key, JSON.stringify({ iv, ct }));
+    return json({ status: 'ok' });
+}
+
+async function handleUnsubscribe(request, env) {
+    const body = await request.json().catch(() => null);
+    if (!body?.endpoint) return new Response('Bad Request', { status: 400 });
+    const key = await sha256hex(body.endpoint);
+    await env.SUBS.delete(key);
+    return json({ status: 'deleted' });
+}
+
+async function handleRssSend(request, env) {
+    if ((request.headers.get('x-api-key') || '') !== env.SEND_API_KEY) return new Response('Unauthorized', { status: 401 });
+    const body = await request.json().catch(() => ({}));
+    const cfg = body.sourceKey
+        ? DEFAULT_RSS_SOURCES.find(f => f.sourceKey.toLowerCase() === String(body.sourceKey).toLowerCase())
+        : DEFAULT_RSS_SOURCES.find(f => f.feedUrl === body.url);
+    const feedUrl = cfg?.feedUrl || body.url || env.POLL_URL || '';
+    if (!feedUrl) return new Response('Missing feed URL or sourceKey', { status: 400 });
+
+    const preview = await fetchFeedPreview(feedUrl);
+    if (preview.status < 200 || preview.status >= 300) return json({ ok: false, status: preview.status, error: 'Feed fetch failed' }, 502);
+
+    const result = await ingestSourceFeed(env, cfg || { sourceKey: feedUrl }, preview.text, { updateLastSeen: true });
+    return json({ ok: result.failed === 0, ...result }, result.failed === 0 ? 200 : 207);
+}
+
 // ---------------------------------------------------------------------------
-// Main export
+// Main Worker Export
 // ---------------------------------------------------------------------------
+const ROUTES = {
+    'GET /config': handleConfig,
+    'GET /history': handleHistory,
+    'POST /subscribe': handleSubscribe,
+    'POST /unsubscribe': handleUnsubscribe,
+    'POST /rss/send': handleRssSend
+};
+
 export default {
     async fetch(request, env, ctx) {
-        const url = new URL(request.url);
-        const allowedOrigins = splitCsv(env.ALLOWED_ORIGINS);
-
-        if (request.method === 'OPTIONS') {
-            return new Response(null, {
-                status: 204,
-                headers: {
-                    'Access-Control-Allow-Origin': '*',
-                    'Access-Control-Allow-Methods': 'GET,POST,OPTIONS',
-                    'Access-Control-Allow-Headers': 'Content-Type,x-api-key,x-hub-signature,x-hub-signature-256,x-signature-sha1,x-signature-sha256'
-                }
-            });
-        }
-
         initializeVapid(env);
 
-        if (request.method === 'GET' && url.pathname === '/config') {
-            return json({ vapidPublicKey: env.VAPID_PUBLIC_KEY || '' });
-        }
-
-        if (request.method === 'GET' && url.pathname === '/history') {
-            const now = Date.now();
-            let items = (await Store.getHistory(env)).filter(it => (now - Date.parse(it.createdAt)) <= HISTORY_RETENTION_MS);
-            
-            const since = url.searchParams.get('since');
-            if (since) {
-                const sinceTime = Date.parse(since);
-                if (Number.isFinite(sinceTime)) {
-                    items = items.filter(it => Date.parse(it.createdAt) > sinceTime);
-                }
-            }
-            return json({ ok: true, items });
-        }
-
-        if (request.method === 'POST' && url.pathname === '/subscribe') {
-            if (!isOriginAllowed(request, allowedOrigins)) return new Response('Forbidden', { status: 403 });
-            const sub = await request.json();
-            if (!sub?.endpoint) return new Response('Bad Request', { status: 400 });
-
-            const key = await sha256hex(sub.endpoint);
-            const { iv, ct } = await aesGcmEncrypt(env.SUBS_ENC_KEY, JSON.stringify({ sub, created: Date.now() }));
-            await env.SUBS.put(key, JSON.stringify({ iv, ct }));
-            return json({ status: 'ok' });
-        }
-
-        if (request.method === 'POST' && url.pathname === '/unsubscribe') {
-            if (!isOriginAllowed(request, allowedOrigins)) return new Response('Forbidden', { status: 403 });
-            const body = await request.json();
-            if (!body?.endpoint) return new Response('Bad Request', { status: 400 });
-            const key = await sha256hex(body.endpoint);
-            await env.SUBS.delete(key);
-            return json({ status: 'deleted' });
-        }
-
-
-        if (url.pathname === '/websub') {
-            if (request.method === 'GET') {
-                const mode = url.searchParams.get('hub.mode');
-                const challenge = url.searchParams.get('hub.challenge');
-                const token = url.searchParams.get('hub.verify_token');
-                if (!mode || !challenge) return new Response('Bad Request', { status: 400 });
-                if (env.WEBSUB_VERIFY_TOKEN && token !== env.WEBSUB_VERIFY_TOKEN) return new Response('Forbidden', { status: 403 });
-                return new Response(challenge, { status: 200, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
-            }
-
-            if (request.method === 'POST') {
-                const rawBody = await request.arrayBuffer();
-                if (env.WEBSUB_SECRET && !(await verifyWebhookSignature(request, rawBody, env.WEBSUB_SECRET))) return new Response('Unauthorized', { status: 401 });
-                const fallbackUrl = url.searchParams.get('hub.topic') || '';
-                ctx?.waitUntil?.(processFetchedFeedText(env, { sourceKey: fallbackUrl ? `websub:${fallbackUrl}` : 'websub:unknown' }, new TextDecoder().decode(rawBody), { updateLastSeen: true }));
-                return new Response(null, { status: 204 });
-            }
-            return new Response('Method Not Allowed', { status: 405 });
-        }
-
-        if (request.method === 'POST' && url.pathname === '/websub/subscribe') {
-            if (!isOriginAllowed(request, allowedOrigins)) return new Response('Forbidden', { status: 403 });
-            const body = await request.json().catch(() => ({}));
-            const {
-                hub = env.WEBSUB_HUB_URL || '',
-                topic = env.WEBSUB_TOPIC || '',
-                callback = env.WEBSUB_CALLBACK_URL || `${url.origin}/websub`,
-                secret = env.WEBSUB_SECRET || '',
-                lease_seconds: lease = env.WEBSUB_LEASE_SECONDS || '864000'
-            } = body;
-            if (!hub || !topic || !callback) return new Response('Missing hub, topic, or callback URL', { status: 400 });
-
-            const res = await fetch(hub, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-                body: new URLSearchParams({ 'hub.mode': 'subscribe', 'hub.topic': topic, 'hub.callback': callback, 'hub.secret': secret, 'hub.lease_seconds': lease })
-            });
-            return json({ ok: res.ok, status: res.status, body: await res.text().catch(() => '') }, res.status);
-        }
-
-        if (request.method === 'POST' && url.pathname === '/websub/unsubscribe') {
-            if (!isOriginAllowed(request, allowedOrigins)) return new Response('Forbidden', { status: 403 });
-            const body = await request.json().catch(() => ({}));
-            const {
-                hub = env.WEBSUB_HUB_URL || '',
-                topic = env.WEBSUB_TOPIC || '',
-                callback = env.WEBSUB_CALLBACK_URL || `${url.origin}/websub`
-            } = body;
-            if (!hub || !topic || !callback) return new Response('Missing hub, topic, or callback URL', { status: 400 });
-
-            const res = await fetch(hub, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-                body: new URLSearchParams({ 'hub.mode': 'unsubscribe', 'hub.topic': topic, 'hub.callback': callback })
-            });
-            return json({ ok: res.ok, status: res.status, body: await res.text().catch(() => '') }, res.status);
-        }
-
-        if (request.method === 'POST' && url.pathname === '/webhook') {
-            if (!isOriginAllowed(request, allowedOrigins)) return new Response('Forbidden', { status: 403 });
-            const rawBody = await request.arrayBuffer();
-            if (env.WEBHOOK_SECRET && !(await verifyWebhookSignature(request, rawBody, env.WEBHOOK_SECRET))) return new Response('Unauthorized', { status: 401 });
-            if (!(request.headers.get('content-type') || '').includes('application/json')) return new Response(null, { status: 204 });
-
-            const body = JSON.parse(new TextDecoder().decode(rawBody));
-            if (!body?.title) return new Response(null, { status: 204 });
-
-            ctx?.waitUntil?.(processSourceItem(env, { sourceKey: body.sourceKey || 'webhook:default' }, {
-                title: body.title, description: body.body || '',
-                content: body.bodyHtml || '', link: body.link || '', imageUrl: body.imageUrl || '',
-                notiBody: body.body || '',
-                itemId: body.itemKey || body.id || body.link || '', publishedAt: body.publishedAt || new Date().toISOString()
-            }, { updateLastSeen: true }));
-            return new Response(null, { status: 204 });
-        }
-
-        if (request.method === 'POST' && url.pathname === '/rss/send') {
-            if ((request.headers.get('x-api-key') || '') !== env.SEND_API_KEY) return new Response('Unauthorized', { status: 401 });
-            const body = await request.json().catch(() => ({}));
-            let feedUrl = body.url || '';
-            if (body.sourceKey) {
-                const cfg = DEFAULT_RSS_SOURCES.find(f => f.sourceKey.toLowerCase() === body.sourceKey.toLowerCase());
-                if (cfg) feedUrl = cfg.feedUrl;
-            }
-            if (!feedUrl) feedUrl = env.POLL_URL || '';
-            if (!feedUrl) return new Response('Missing feed URL or sourceKey', { status: 400 });
-
-            const preview = await fetchFeedPreview(feedUrl);
-            if (preview.status < 200 || preview.status >= 300) return json({ ok: false, status: preview.status, error: 'Feed fetch failed' }, 502);
-
-            const cfg = DEFAULT_RSS_SOURCES.find(f => f.feedUrl === feedUrl);
-            const result = await processFetchedFeedText(env, { sourceKey: cfg?.sourceKey || feedUrl }, preview.text, { updateLastSeen: true });
-            return json({ ok: result.failed === 0, ...result }, result.failed === 0 ? 200 : 207);
-        }
+        const url = new URL(request.url);
+        const handler = ROUTES[`${request.method} ${url.pathname}`];
+        if (handler) return handler(request, env, ctx, url);
 
         return env.ASSETS.fetch(request);
     },
@@ -869,7 +905,7 @@ export default {
                 try {
                     const prev = await fetchFeedPreview(cfg.feedUrl);
                     if (prev.status >= 200 && prev.status < 300) {
-                        await processFetchedFeedText(env, { sourceKey: cfg.sourceKey }, prev.text);
+                        await ingestSourceFeed(env, cfg, prev.text);
                     }
                 } catch (e) {
                     console.error(`Scheduled failed: ${cfg.sourceKey}`, e);

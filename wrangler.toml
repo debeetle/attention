@@ -1,6 +1,7 @@
 name = "attention"
 main = "worker.js"
 compatibility_date = "2026-03-19"
+compatibility_flags = ["nodejs_compat"]
 workers_dev = false
 keep_vars = true
 placement = { mode = "smart" }
@@ -11,6 +12,7 @@ binding = "AI"
 [vars]
 VAPID_PUBLIC_KEY = "BJOm2JBG6kQe5CGPhT-SDrv6VpzdtwCANzJKvRZBBawY8eJ0rxeKtftDGNZS6BdCrjDzqZ0PpE-CMkp9SjNnwDs"
 QWEATHER_LOCATION = "101280610"
+APP_BASE_URL = "https://attention.debeetle.cn.eu.org"
 
 [secrets]
 required = [
@@ -31,7 +33,7 @@ binding = "SUBS"
 id = "c659f42d555b4a4ca17c7653677e64cc"
 
 [triggers]
-crons = ["15 0 * * *", "0 0,4,8,12 * * *", "0 */3 * * *"]
+crons = ["0 1 * * *", "0 0,4,8,12 * * *", "0 */3 * * *"]
 
 [[routes]]
 pattern = "attention.debeetle.cn.eu.org"

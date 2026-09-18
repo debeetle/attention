@@ -1,10 +1,9 @@
-const CACHE_NAME = 'attention1';
+const CACHE_NAME = 'attention';
 const ASSETS = [
     '/',
     '/index.html',
     '/manifest.webmanifest',
     '/font/STZHONGS.TTF',
-    '/font/SourceCodePro-VariableFont_wght.ttf',
     '/font/latinmodern-math.otf',
     '/figure/Git_icon.svg',
     '/figure/Wikipedia-logo-v2.svg',
@@ -34,7 +33,7 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
     event.respondWith(
-        caches.match(event.request).then((cachedResponse) => {
+        caches.match(event.request, { ignoreSearch: true }).then((cachedResponse) => {
             return cachedResponse || fetch(event.request);
         })
     );
