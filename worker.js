@@ -315,7 +315,6 @@ async function extractStandardFeedItem(base, sourceKey, options = {}) {
         sourceKey,
         title,
         link: base.link,
-        rawContent: base.rawContent,
         content: emptyContent ? '' : (transformed || '').trim(),
         notiTitle: notiPrefix ? `${notiPrefix} ${title}`.trim() : title,
         notiBody: body,
@@ -328,14 +327,11 @@ async function extractStandardFeedItem(base, sourceKey, options = {}) {
 const SOURCE_EXTRACTORS = {
     'ithome': (base, sourceKey) => {
         const title = cleanText(base.title);
-        const cleanDesc = cleanText(base.rawContent?.replace(/<[^>]+>/g, ' ') || '');
         return {
             sourceKey,
             title,
             link: base.link,
-            rawContent: title,
             content: '',
-            description: cleanDesc,
             notiTitle: '[IThome]',
             notiBody: title,
             imageUrl: '',
@@ -419,7 +415,6 @@ const SOURCE_EXTRACTORS = {
             sourceKey,
             title,
             link: base.link,
-            rawContent: base.rawContent,
             content: selectedLiText,
             notiTitle: `[Otd] ${title}`,
             notiBody: text || title,
@@ -503,15 +498,35 @@ function getAppBaseUrl(env) {
     return raw.replace(/\/+$/, '');
 }
 
+// Each source (and the weather alert) declares its own cron; the single hourly
+// trigger in wrangler.toml fans out to whichever entries match the current
+// UTC hour. Keeping one trigger avoids overlapping expressions firing two
+// concurrent scheduled() runs that race on the KV history read-modify-write.
+const WEATHER_ALERT_CRON = '0 */3 * * *';
+function cronHourMatch(expr, hour) {
+    const field = String(expr || '').split(' ')[1];
+    if (field === undefined) return false;
+    if (field === '*') return true;
+    return field.split(',').some((part) => {
+        if (part.includes('/')) {
+            const step = parseInt(part.split('/')[1], 10);
+            return Number.isFinite(step) && step > 0 && hour % step === 0;
+        }
+        return parseInt(part, 10) === hour;
+    });
+}
+
 const buildNotificationPayload = (item, env = null) => {
+    // Cross-origin articles load straight into the home screen webview and
+    // trap the user (standalone has no back affordance), so navigate to the
+    // reader shell that frames the article beneath a persistent bar. In-scope
+    // links open in place.
     const baseUrl = getAppBaseUrl(env);
     let navigate = `${baseUrl}/`;
     if (item.link) {
-        if (item.link.startsWith(baseUrl)) {
-            navigate = item.link;
-        } else {
-            navigate = `${baseUrl}/?open=${encodeURIComponent(item.link)}`;
-        }
+        navigate = item.link.startsWith(baseUrl)
+            ? item.link
+            : `${baseUrl}/read?u=${encodeURIComponent(item.link)}`;
     }
     return {
         web_push: 8030,
@@ -668,7 +683,7 @@ async function ingestSourceFeed(env, source, itemsOrText, opts = {}) {
     const results = { sourceKey, total: items.length, processed: 0, sent: 0, failed: 0, errors: [] };
     if (!items.length) return results;
 
-    const lastKey = opts.lastItemKey || await env.SUBS.get(`pointer:${sourceKey}`) || '';
+    const lastKey = await env.SUBS.get(`pointer:${sourceKey}`) || '';
     const history = JSON.parse(await env.SUBS.get(HISTORY_KEY) || '[]');
     const historyIds = new Set(history.map(it => it.id));
 
@@ -710,13 +725,11 @@ async function ingestSourceFeed(env, source, itemsOrText, opts = {}) {
         const historyItem = {
             id: `${sourceKey}:${key}`,
             sourceKey,
-            itemId: item.itemId || key,
             title: item.title || '',
             content: item.content || '',
             link: item.link || '',
             imageUrl: item.imageUrl || '',
             publishedAt: item.publishedAt || '',
-            description: notiBody,
             notiTitle: item.notiTitle || '',
             notiBody,
             createdAt: new Date().toISOString()
@@ -746,7 +759,7 @@ async function ingestSourceFeed(env, source, itemsOrText, opts = {}) {
     }
 
     if (pushItems.length) {
-        const subs = opts.subs || await listSubscriptions(env);
+        const subs = await listSubscriptions(env);
         for (const item of pushItems) {
             const r = await sendToAllSubscriptions(env, buildNotificationPayload(item, env), subs);
             results.sent += r.sent || 0;
@@ -762,7 +775,7 @@ async function fetchFeedPreview(feedUrl) {
     const res = await fetch(feedUrl, {
         headers: { 'User-Agent': 'Attention-Worker/1.0', Accept: 'application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.1' }
     });
-    return { status: res.status, contentType: res.headers.get('content-type') || '', text: await res.text() };
+    return { status: res.status, text: await res.text() };
 }
 
 // ---------------------------------------------------------------------------
@@ -792,7 +805,7 @@ function buildRainAlertItem(forecast) {
     const summary = `Weather expected by ${time}. ${details}`;
 
     return {
-        title: 'Weather', description: summary, content: `<p>${summary}</p>`, notiBody: summary,
+        title: 'Weather', content: `<p>${summary}</p>`, notiBody: summary,
         link: '', imageUrl: '', itemId: rainy.fxTime, publishedAt: rainy.fxTime
     };
 }
@@ -861,7 +874,7 @@ async function handleRssSend(request, env) {
     const cfg = body.sourceKey
         ? DEFAULT_RSS_SOURCES.find(f => f.sourceKey.toLowerCase() === String(body.sourceKey).toLowerCase())
         : DEFAULT_RSS_SOURCES.find(f => f.feedUrl === body.url);
-    const feedUrl = cfg?.feedUrl || body.url || env.POLL_URL || '';
+    const feedUrl = cfg?.feedUrl || body.url || '';
     if (!feedUrl) return new Response('Missing feed URL or sourceKey', { status: 400 });
 
     const preview = await fetchFeedPreview(feedUrl);
@@ -895,13 +908,17 @@ export default {
 
     async scheduled(controller, env, ctx) {
         initializeVapid(env);
-        if (controller.cron === '0 */3 * * *') {
-            ctx?.waitUntil?.(processQWeatherRainAlert(env).catch(e => console.error('Weather check failed', e)));
-            return;
-        }
+        const hour = new Date(controller.scheduledTime || Date.now()).getUTCHours();
         ctx?.waitUntil?.((async () => {
+            try {
+                if (cronHourMatch(WEATHER_ALERT_CRON, hour)) {
+                    await processQWeatherRainAlert(env);
+                }
+            } catch (e) {
+                console.error('Weather check failed', e);
+            }
             for (const cfg of DEFAULT_RSS_SOURCES) {
-                if (!cfg.crons?.includes(controller.cron)) continue;
+                if (!(cfg.crons || []).some((expr) => cronHourMatch(expr, hour))) continue;
                 try {
                     const prev = await fetchFeedPreview(cfg.feedUrl);
                     if (prev.status >= 200 && prev.status < 300) {

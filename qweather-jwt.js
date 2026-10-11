@@ -43,7 +43,7 @@ async function importEd25519PrivateKey(privateKeyPem) {
   );
 }
 
-export async function generateQWeatherJwt({
+async function generateQWeatherJwt({
   privateKeyPem,
   kid = QWEATHER_KID,
   sub = QWEATHER_SUB,

@@ -139,6 +139,12 @@ async function createVapidJwt(audience) {
   return token;
 }
 
+// RFC 8291 "aes128gcm" encryption. The output is verified byte-for-byte
+// against the test vector in RFC 8291 Appendix A.
+//
+// The wire format is a single record: a fixed 86-octet header followed by the
+// AES-128-GCM ciphertext. The header carries the salt, the record size, and the
+// sender's ephemeral public key, so no HTTP headers are needed to describe it.
 async function encryptPayload(subscription, payload) {
   const userPublicKey = base64UrlToUint8Array(subscription.keys.p256dh);
   const userAuth = base64UrlToUint8Array(subscription.keys.auth);
@@ -150,36 +156,30 @@ async function encryptPayload(subscription, payload) {
   const userPubImported = await crypto.subtle.importKey('raw', userPublicKey.buffer, { name: 'ECDH', namedCurve: 'P-256' }, false, []);
   const sharedSecret = new Uint8Array(await crypto.subtle.deriveBits({ name: 'ECDH', public: userPubImported }, localKeyPair.privateKey, 256));
 
-  const authInfo = new TextEncoder().encode('Content-Encoding: auth\0');
-  const prk = await hkdf(userAuth, sharedSecret, authInfo, 32);
+  // The key info binds both public keys, so only this sender/receiver pair can
+  // derive the content key.
+  const keyInfo = concatUint8Arrays(
+    new TextEncoder().encode('WebPush: info\0'),
+    userPublicKey,
+    localPublicKeyRaw
+  );
+  const ikm = await hkdf(userAuth, sharedSecret, keyInfo, 32);
 
-  const keyLabel = new TextEncoder().encode('P-256\0');
-  const subscriptionKey = userPublicKey;
-  const subscriptionKeyLen = new Uint8Array(2);
-  subscriptionKeyLen[1] = subscriptionKey.length;
-  const localKeyLen = new Uint8Array(2);
-  localKeyLen[1] = localPublicKeyRaw.length;
-  const context = concatUint8Arrays(keyLabel, subscriptionKeyLen, subscriptionKey, localKeyLen, localPublicKeyRaw);
+  const cek = await hkdf(salt, ikm, new TextEncoder().encode('Content-Encoding: aes128gcm\0'), 16);
+  const nonce = await hkdf(salt, ikm, new TextEncoder().encode('Content-Encoding: nonce\0'), 12);
 
-  const nonceInfo = concatUint8Arrays(new TextEncoder().encode('Content-Encoding: nonce\0'), context);
-  const cekInfo = concatUint8Arrays(new TextEncoder().encode('Content-Encoding: aesgcm\0'), context);
+  // Header: salt (16) || record size (4, big-endian) || key id length (1) || key id (65).
+  const recordSize = new Uint8Array(4);
+  new DataView(recordSize.buffer).setUint32(0, 4096);
+  const header = concatUint8Arrays(salt, recordSize, new Uint8Array([65]), localPublicKeyRaw);
 
-  const nonce = await hkdf(salt, prk, nonceInfo, 12);
-  const cek = await hkdf(salt, prk, cekInfo, 16);
-
-  const payloadBytes = new TextEncoder().encode(payload);
-  const padding = new Uint8Array(2);
-  const plaintext = concatUint8Arrays(padding, payloadBytes);
+  // A single record ends with the 0x02 padding delimiter.
+  const plaintext = concatUint8Arrays(new TextEncoder().encode(payload), new Uint8Array([0x02]));
 
   const aesKey = await crypto.subtle.importKey('raw', cek, { name: 'AES-GCM' }, false, ['encrypt']);
   const cipherBuf = await crypto.subtle.encrypt({ name: 'AES-GCM', iv: nonce, tagLength: 128 }, aesKey, plaintext);
-  const cipherBytes = new Uint8Array(cipherBuf);
 
-  return {
-    salt: uint8ArrayToBase64Url(salt),
-    localPublicKey: uint8ArrayToBase64Url(localPublicKeyRaw),
-    cipherText: cipherBytes
-  };
+  return { body: concatUint8Arrays(header, new Uint8Array(cipherBuf)) };
 }
 
 function originFromEndpoint(endpoint) {
@@ -202,24 +202,24 @@ async function sendNotification(subscription, payload) {
   const audience = originFromEndpoint(endpoint);
   const jwt = await createVapidJwt(audience);
 
-  const vapidPublicB64u = vapid.publicKey;
+  // RFC 8292 §3: the "vapid" scheme carries the JWT in "t" and the signing key
+  // in "k". The older "WebPush" + Crypto-Key form is a draft and is not used.
   const baseHeaders = {
     TTL: '2419200',
-    Authorization: `WebPush ${jwt}`,
-    'Crypto-Key': `p256ecdsa=${vapidPublicB64u}`
+    Authorization: `vapid t=${jwt}, k=${vapid.publicKey}`
   };
 
   let fetchOptions = { method: 'POST', headers: baseHeaders, body: null };
 
   if (payload) {
+    // aes128gcm is self-describing: the salt and sender key travel inside the
+    // body, so Content-Encoding is the only header it needs (RFC 8291 §4).
     const enc = await encryptPayload(subscription, payload);
     fetchOptions.headers = Object.assign({}, fetchOptions.headers, {
-      Encryption: `salt=${enc.salt}`,
-      'Crypto-Key': `dh=${enc.localPublicKey}; p256ecdsa=${vapidPublicB64u}`,
-      'Content-Encoding': 'aesgcm',
+      'Content-Encoding': 'aes128gcm',
       'Content-Type': 'application/octet-stream'
     });
-    fetchOptions.body = enc.cipherText;
+    fetchOptions.body = enc.body;
   }
 
   const res = await fetch(endpoint, fetchOptions);

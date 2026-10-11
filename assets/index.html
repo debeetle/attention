@@ -278,24 +278,6 @@
 
 
     <script>
-        (function handleNotificationOpen() {
-            try {
-                const params = new URLSearchParams(window.location.search);
-                const openUrl = params.get('open');
-                if (openUrl) {
-                    try {
-                        const u = new URL(openUrl, window.location.href);
-                        if ((u.protocol === 'http:' || u.protocol === 'https:') && u.href !== window.location.href) {
-                            window.history.replaceState(null, '', window.location.pathname);
-                            window.location.href = u.href;
-                            return;
-                        }
-                    } catch { }
-                    window.history.replaceState(null, '', window.location.pathname);
-                }
-            } catch { }
-        })();
-
         const HISTORY_DB_NAME = 'attention';
         const HISTORY_DB_VERSION = 1;
         const HISTORY_STORE_NAME = 'news';
@@ -450,7 +432,6 @@
             if (item.link && sourceMeta?.logo) {
                 const more = document.createElement('a');
                 more.href = item.link;
-                // more.target = '_blank';
                 const logo = document.createElement('img');
                 logo.src = sourceMeta.logo;
                 logo.alt = item.sourceKey || '';
@@ -498,21 +479,6 @@
             annotated.appendChild(annotatedPic);
             parent.appendChild(heading);
             parent.appendChild(annotated);
-        }
-
-        function moveChildren(from, to) {
-            while (from.firstChild) {
-                to.appendChild(from.firstChild);
-            }
-        }
-
-        function unwrapElement(element) {
-            const parent = element.parentNode;
-            if (!parent) return;
-            while (element.firstChild) {
-                parent.insertBefore(element.firstChild, element);
-            }
-            parent.removeChild(element);
         }
 
         function elapsedHoursText(value) {
@@ -661,7 +627,7 @@
             }
 
             if (Notification.permission === 'granted') {
-                subscribe();
+                subscribe(new URLSearchParams(location.search).get('sub') === 'sw' ? 'sw' : undefined);
             } else if (Notification.permission === 'default') {
                 const registerBtn = document.createElement('div');
                 registerBtn.className = "permission-grant";
