@@ -7,3 +7,4 @@
 - **DWP + `/?open=` 中转页 + `window.open`（旧方案）**：弹窗 + 主线程冻结，真机三层证据（源码/页面信标/OS 日志）判死。
 - **DWP navigate 直指文章**：占住 webview，无返回，真机判死（两次受控重测一致）。注：WHATWG Notifications 规范把激活行为定为**实现定义的二选一**（"navigate an existing top-level traversable" vs "create a fresh top-level traversable"），且无跨域规则——iOS 26 时代该项目曾表现为"切到 Safari 本体打开"，iOS 27 改为装进 webview，两者皆合规；此行为每版可变，不可依赖。
 - **经典 SW push + notificationclick `clients.openWindow` 浮层**：体验最佳（系统浮层、可返回、无弹窗），但冷投递在本机误路由丢推送、且违背"不后台唤醒 SW"，已否决。若 Apple 修复 web clip 解析或为 DWP 增加浮层语义，可重议。
+- **`navigate: x-safari-https://…` 私有 scheme 强制 Safari**：真机两测——PWA 正常打开、URL 被静默丢弃（无跳转、无报错、无异常）。激活路径把 navigate 交给 webview 导航而非 openURL，WKWebView 不认非 http(s) scheme，也不做 LaunchServices 移交；该 scheme 只在有原生代码显式调 openURL 的场景有效。死路，勿再试。
