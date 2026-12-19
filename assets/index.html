@@ -8,8 +8,24 @@
     <link rel="icon" type="image/png" href="/figure/icon.png">
     <link rel="apple-touch-icon" href="/figure/icon.png">
     <meta name="mobile-web-app-capable" content="yes">
-    <meta name="apple-mobile-web-app-status-bar-style" content="black">
     <meta name="apple-mobile-web-app-title" content="Attention">
+    <script>
+        (function () {
+            const raw = new URLSearchParams(location.search).get('jump');
+            if (!raw) return;
+            try {
+                const u = new URL(raw);
+                if (u.protocol === 'http:' || u.protocol === 'https:') {
+                    history.replaceState(null, '', '/');
+                    history.pushState(null, '', '/_');
+                    location.replace(u.href);
+                }
+            } catch { }
+        })();
+    </script>
+    <!-- <script>
+        document.documentElement.style.setProperty('--viewport-floor', screen.height + 'px');
+    </script> -->
     <style>
         @font-face {
             font-family: 'Universal';
@@ -41,20 +57,26 @@
             color: white;
         }
 
+        img {
+            max-width: 100%;
+            height: auto;
+        }
+
         html,
         body {
             margin: 0;
             padding: 0;
+            overflow-x: hidden;
             -webkit-overflow-scrolling: touch;
             font-family: 'Universal';
         }
 
         #history {
-            padding-top: calc(env(safe-area-inset-top, 0px) + 1rem);
-            /* Keep the last entry clear of the floating nav. */
-            padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 4rem);
             box-sizing: border-box;
-            min-height: var(--viewport-floor, 0px);
+            padding-top: env(safe-area-inset-top);
+            /* Keep the last entry clear of the floating nav. */
+            padding-bottom: calc(env(safe-area-inset-bottom) + 4rem);
+            /* min-height: var(--viewport-floor, 0px); */
         }
 
         a {
@@ -68,24 +90,15 @@
             box-sizing: border-box;
             border-radius: 0;
 
-            &::after {
-                content: '';
-                position: absolute;
-                left: var(--main-pad);
-                right: var(--main-pad);
-                bottom: 0;
-                height: 1px;
-                background-color: rgb(from currentColor r g b / 10%);
-            }
-
-            &:first-child::before {
+            &::before {
                 content: '';
                 position: absolute;
                 left: var(--main-pad);
                 right: var(--main-pad);
                 top: 0;
                 height: 1px;
-                background-color: rgb(from currentColor r g b / 10%);
+                background-color: currentColor;
+                opacity: 0.2;
             }
 
             ul {
@@ -107,7 +120,7 @@
 
                 & img {
                     display: block;
-                    width: auto;
+                    width: 1.5rem;
                     height: 1.5rem;
                 }
             }
@@ -137,14 +150,13 @@
                     font-weight: bold;
                     font-size: 0.8rem;
                     background-color: rgba(50, 50, 50, 1.0);
-                    -webkit-backdrop-filter: blur(1rem);
                     backdrop-filter: blur(1rem);
                 }
             }
 
             & .annotated {
                 display: grid;
-                grid-template-columns: auto 45%;
+                grid-template-columns: 1fr 45%;
                 gap: 0.5rem;
 
                 img {
@@ -159,51 +171,30 @@
             touch-action: none;
             cursor: pointer;
             overflow: hidden;
+            box-sizing: border-box;
             position: fixed;
             bottom: env(safe-area-inset-bottom);
-            left: 22px;
+            left: max(env(safe-area-inset-left), 1rem);
             height: 3rem;
             width: 3rem;
             z-index: 10;
-            border-color: none;
             border-radius: 50%;
-            background-color: rgba(255, 255, 255, 0.1);
-            background-color: color(display-p3 1 1 1 / 0.1);
-            /* background: 
-            radial-gradient(
-            circle at 50% 15%, 
-            rgba(255, 255, 255, 0.1), 
-            rgba(255, 255, 255, 0.2)); */
-            backdrop-filter: blur(0.5rem);
+            border: 0.8px solid rgba(255, 255, 255, 0.08);
+            background-color: rgba(200,200,200,0.2);
+            backdrop-filter: blur(3rem) saturate(150%);
+
             box-shadow:
-                inset 0 3px 5px -3px color(display-p3 1 1 1),
-                inset 0 1px 8px -1px rgba(3, 7, 18, 0.2),
-                /* inset 0 -5px 8px -5px rgba(255, 255, 255, 0.5),  */
-                /* inset 0 -5px 8px -5px color(display-p3 1 1 1 / 0.5), */
-                inset 0 -5px 8px -5px rgba(255, 255, 255, 0.4),
-                0px 0px 1px rgb(from currentColor r g b / 10%),
-                0px 1px 2px rgb(from currentColor r g b / 8%),
-                0px 2px 4px rgb(from currentColor r g b / 6%),
-                0px 3px 6px rgb(from currentColor r g b / 4%),
-                0px 4px 8px rgb(from currentColor r g b / 2%);
+                inset 0 0 0 0.5px rgba(255, 255, 255, 0.12),
+                /* 0px 0px 6px rgba(0,0,0,10%),
+                0px 0px 7px rgba(0,0,0,9%),
+                0px 0px 8px rgba(0,0,0,8%),
+                0px 0px 9px rgba(0,0,0,7%),
+                0px 0px 10px rgba(0,0,0,6%); */
+                0px 0px 16px rgba(0,0,0,10%),
+                0px 0px 24px rgba(0,0,0,10%);
 
             --spring: linear(0, 0.08, 0.32, 0.72, 1.05, 1.15, 1.13, 1.02, 0.93, 0.91, 0.94, 0.99, 1);
-            transition: width 0.4s var(--spring), height 0.4s var(--spring), border-radius 0.05s ease, background-color 0.4s ease;
-
-            &::after {
-                content: '';
-                position: absolute;
-                inset: 0;
-                margin: auto;
-                width: 1rem;
-                height: 1rem;
-                background: none;
-                border: 1.5px solid currentColor;
-                border-radius: 50%;
-                opacity: 0.3;
-                transition: opacity 0.1s ease;
-                pointer-events: none;
-            }
+            transition: width 0.4s var(--spring), height 0.4s var(--spring), border-radius 0.05s ease, opacity 1s ease;
 
             li {
                 visibility: hidden;
@@ -214,36 +205,25 @@
                 list-style: none;
                 font-family: sans-serif;
                 font-weight: bold;
-                transition: background-color 0.1s ease;
+                white-space: nowrap;
+                transition: background-color 0.4s ease;
             }
 
             &.open {
-                height: 15rem;
-                width: 12.5rem;
+                height: 18.8rem;
+                width: 13rem;
                 border-radius: var(--main-borderadius);
                 padding: 8px;
-                background-color: rgba(255, 255, 255, 0.1);
-                backdrop-filter: blur(1.5rem);
-                box-shadow:
-                    inset 0 0px 5px color(display-p3 1 1 1),
-                    inset 0 0px 6px rgba(3, 7, 18, 0.2),
-                    /* inset 0 -5px 8px rgba(255, 255, 255, 0.2),  */
-                    /* inset 0 -5px 8px color(display-p3 1 1 1 / 0.2), */
-                    0px 0px 1px rgb(from currentColor r g b / 10%),
-                    0px 0px 2px rgb(from currentColor r g b / 8%),
-                    0px 0px 4px rgb(from currentColor r g b / 6%),
-                    0px 0px 6px rgb(from currentColor r g b / 4%),
-                    0px 0px 8px rgb(from currentColor r g b / 2%);
-
-                transition: width 0.4s cubic-bezier(0.25, 0.8, 0.25, 1.2), height 0.4s cubic-bezier(0.25, 0.8, 0.25, 1.2), border-radius 0.05s ease, background-color 0.4s ease;
-
-                &::after {
-                    opacity: 0;
-                }
+                background-color: rgba(200,200,200,0.2);
+                border: 1px solid color-mix(in srgb, CanvasText 8%, transparent);
+                backdrop-filter: blur(0.5rem) saturate(150%);
+                transition: width 0.4s cubic-bezier(0.25, 0.8, 0.25, 1.2), height 0.4s cubic-bezier(0.25, 0.8, 0.25, 1.2), border-radius 0.05s ease, opacity 1s ease;
 
                 li {
                     touch-action: none;
                     visibility: visible;
+                    position: relative;
+                    z-index: 1;
                     border-radius: calc(var(--main-borderadius) - 8px);
                 }
 
@@ -251,13 +231,10 @@
                     width: auto;
                     height: 1.5rem;
                     display: block;
-                    width: auto;
                 }
 
                 & li.selected {
-                    /* background-color: rgba(125, 125, 125, 0.2); */
-                    background-color: rgb(from currentColor r g b / 0.1);
-                    border: 1px solid rgb(from currentColor r g b / 0.05);
+                    background-color: color-mix(in srgb, currentColor 20%, transparent);
                 }
             }
         }
@@ -268,12 +245,13 @@
 
     <div id="history" style="touch-action: pan-y"></div>
     <nav>
-        <li data-key=""><img src="/figure/Git_icon.svg" alt="">Flow</li>
+        <li data-key=""><img src="/figure/Git_icon.svg" alt="">flow</li>
         <li data-key="picture of the day"><img src="/figure/Wikipedia-logo-v2.svg" alt="">picture of the day</li>
         <li data-key="on this day"><img src="/figure/Wikipedia-logo-v2.svg" alt="">on this day</li>
         <li data-key="do you know"><img src="/figure/Wikipedia-logo-v2.svg" alt="">do you know</li>
         <li data-key="sspai"><img src="/figure/sspai.svg" alt="">sspai</li>
         <li data-key="ithome"><img src="/figure/IThome_logo.png" alt="">ithome</li>
+        <li data-key="weather"><img src="/figure/Apple_Weather_2025.webp" alt="">Weather</li>
     </nav>
 
 
@@ -287,7 +265,8 @@
             'on this day': { logo: '/figure/Wikipedia-logo-v2.svg' },
             'do you know': { logo: '/figure/Wikipedia-logo-v2.svg' },
             'sspai': { logo: '/figure/sspai.svg' },
-            'ithome': { logo: '/figure/IThome_logo.png' }
+            'ithome': { logo: '/figure/IThome_logo.png' },
+            'weather': { logo: '/figure/Apple_Weather_2025.webp' }
         };
         let PUBLIC_VAPID_KEY = '';
         let activeSource = '';
@@ -423,15 +402,17 @@
         function appendMetaRow(parent, item) {
             const row = document.createElement('div');
             row.className = 'meta';
-            const sourceMeta = SOURCE_META[(item.sourceKey)];
+            const sourceKey = (item.sourceKey || '').toLowerCase();
+            const sourceMeta = SOURCE_META[sourceKey];
 
             const source = document.createElement('div');
-            source.textContent = (item.sourceKey || '') + ' ' + elapsedHoursText(item.publishedAt);
+            const sourceName = sourceKey === 'weather' ? 'Weather' : (item.sourceKey || '');
+            source.textContent = sourceName + ' ' + elapsedHoursText(item.publishedAt);
             row.appendChild(source);
 
-            if (item.link && sourceMeta?.logo) {
-                const more = document.createElement('a');
-                more.href = item.link;
+            if (sourceMeta?.logo) {
+                const more = item.link ? document.createElement('a') : document.createElement('span');
+                if (item.link) more.href = item.link;
                 const logo = document.createElement('img');
                 logo.src = sourceMeta.logo;
                 logo.alt = item.sourceKey || '';
@@ -607,7 +588,7 @@
             // so reserving it keeps the view at full height. The pixels of
             // over-reserve are just the status bar and are clamped away by the
             // viewport maximum.
-            document.documentElement.style.setProperty('--viewport-floor', screen.height + 'px');
+            // document.documentElement.style.setProperty('--viewport-floor', screen.height + 'px');
 
             renderLocalHistory();
             syncHistory();

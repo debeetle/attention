@@ -1,0 +1,141 @@
+<!doctype html>
+
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no, viewport-fit=cover">
+    <title>Notification</title>
+    <!-- <script>
+        (function () {
+            function syncFloor() {
+                document.documentElement.style.setProperty('--viewport-floor', screen.height + 'px');
+            }
+            syncFloor();
+            window.addEventListener('pageshow', syncFloor, { passive: true });
+            window.addEventListener('resize', syncFloor, { passive: true });
+            window.addEventListener('orientationchange', syncFloor, { passive: true });
+        })();
+    </script> -->
+    <style>
+        :root {
+            color-scheme: light dark;
+        }
+
+        html {
+            background: canvas;
+            overflow: hidden;
+        }
+
+        html,
+        body {
+            margin: 0;
+            padding: 0;
+        }
+
+        body {
+            /* The floor breaks iOS standalone's "size the webview to the
+               document" feedback loop. The fixed iframe and button ride the
+               real visible viewport, so over-reserve never moves them. */
+            min-height: max(var(--viewport-floor, 0px), 100dvh);
+        }
+
+        iframe {
+            position: fixed;
+            inset: 0;
+            z-index: 0;
+            display: block;
+            width: 100%;
+            height: 100%;
+            border: 0;
+            background: canvas;
+            box-sizing: border-box;
+        }
+
+        nav {
+            position: fixed;
+            left: 0;
+            right: 0;
+            bottom: 1rem;
+            margin: 0 auto;
+            z-index: 10;
+
+            display: grid;
+            place-items: center;
+            width: 3rem;
+            height: 3rem;
+            box-sizing: border-box;
+            overflow: hidden;
+            border: 0.8px solid rgba(255, 255, 255, 0.08);
+            border-radius: 50%;
+            color: canvasText;
+            background-color: rgba(255, 59, 48, 0.15);
+            backdrop-filter: blur(3rem) saturate(150%);
+            box-shadow:
+                /* 0px 0px 6px rgb(from CanvasText r g b / 10%),
+                0px 0px 7px rgb(from CanvasText r g b / 9%),
+                0px 0px 8px rgb(from CanvasText r g b / 8%),
+                0px 0px 9px rgb(from CanvasText r g b / 7%),
+                0px 0px 10px rgb(from CanvasText r g b / 6%); */
+                inset 0 0 0 0.5px rgba(255, 255, 255, 0.12),
+                /* 0px 0px 6px rgba(0,0,0,10%),
+                0px 0px 7px rgba(0,0,0,9%),
+                0px 0px 8px rgba(0,0,0,8%),
+                0px 0px 9px rgba(0,0,0,7%),
+                0px 0px 10px rgba(0,0,0,6%); */
+                0px 0px 16px rgba(0,0,0,10%),
+                0px 0px 24px rgba(0,0,0,10%);
+            cursor: pointer;
+            touch-action: none;
+            user-select: none;
+            -webkit-touch-callout: none;
+        }
+
+        nav a {
+            display: grid;
+            place-items: center;
+            width: 100%;
+            height: 100%;
+            text-decoration: none;
+            -webkit-tap-highlight-color: transparent;
+        }
+
+        svg {
+            display: block;
+            width: 1.5rem;
+            height: 1.5rem;
+        }
+    </style>
+</head>
+
+<body>
+    <iframe title="article"
+        allow="fullscreen; autoplay; clipboard-write; encrypted-media; picture-in-picture; web-share"
+        sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-storage-access-by-user-activation"></iframe>
+    <nav>
+        <a href="/" title="Close" aria-label="Close">
+            <svg viewBox="0 0 24 24" fill="none" stroke="#EF4444" stroke-width="3"
+                stroke-linecap="round" stroke-linejoin="round">
+                <path d="M19 5L5 19M5 5l14 14" />
+            </svg>
+        </a>
+    </nav>
+
+    <script>
+        (function () {
+            const params = new URLSearchParams(location.search);
+            const raw = params.get('u');
+            let target = null;
+            try {
+                const u = new URL(raw);
+                if (u.protocol === 'http:' || u.protocol === 'https:') target = u.href;
+            } catch { }
+            if (!target) {
+                location.replace('/');
+                return;
+            }
+            document.title = new URL(target).hostname;
+            document.querySelector('iframe').src = target;
+        })();
+    </script>
+</body>
+
+</html>

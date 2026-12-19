@@ -1,5 +1,6 @@
 import { setVapidDetails, sendNotification } from './webpush.js';
 import { buildQWeatherAuthorizationHeader } from './qweather-jwt.js';
+import { handleDebug } from './debug.js';
 
 // ---------------------------------------------------------------------------
 // Constants & Configuration
@@ -253,7 +254,6 @@ function parseFeedItemBase(itemNode, feedBaseUrl) {
 async function extractStandardFeedItem(base, sourceKey, options = {}) {
     const { sentences = 5, notiPrefix = '', emptyContent = false, maxLi = Infinity } = options;
     let imageUrl = '';
-    const textParts = [];
     let dropDepth = 0;
     let liCount = 0;
 
@@ -298,17 +298,15 @@ async function extractStandardFeedItem(base, sourceKey, options = {}) {
                     const href = sanitizeHref(el.getAttribute('href'), baseUrl);
                     if (href) el.setAttribute('href', href);
                 }
-            },
-            text(txt) {
-                if (dropDepth > 0) return;
-                textParts.push(txt.text);
             }
         })
         .transform(new Response(cleanedContent, { headers: { 'Content-Type': 'text/html; charset=utf-8' } }))
         .text().catch(() => '');
 
     const title = cleanText(base.title);
-    const rawText = cleanText(textParts.join(''));
+    // Derive the notification body from the transformed HTML (same source as
+    // `content`).
+    const rawText = cleanText(transformed.replace(/<[^>]+>/g, ' '));
     const body = (sentences > 0 ? truncateSentences(rawText, sentences) : rawText) || title;
 
     return {
@@ -316,7 +314,9 @@ async function extractStandardFeedItem(base, sourceKey, options = {}) {
         title,
         link: base.link,
         content: emptyContent ? '' : (transformed || '').trim(),
-        notiTitle: notiPrefix ? `${notiPrefix} ${title}`.trim() : title,
+        // Prefix-only title (e.g. "Pai", "Dyk"); the article title stays in
+        // the body, matching the other sources' notification style.
+        notiTitle: notiPrefix || title,
         notiBody: body,
         imageUrl,
         itemId: base.itemId,
@@ -332,7 +332,7 @@ const SOURCE_EXTRACTORS = {
             title,
             link: base.link,
             content: '',
-            notiTitle: '[IThome]',
+            notiTitle: 'IThome',
             notiBody: title,
             imageUrl: '',
             itemId: base.itemId,
@@ -342,7 +342,7 @@ const SOURCE_EXTRACTORS = {
 
     'picture of the day': async (base, sourceKey) => {
         const item = await extractStandardFeedItem(base, sourceKey, { sentences: 1, emptyContent: true });
-        item.notiTitle = '[Potd]';
+        item.notiTitle = 'Potd';
         return item;
     },
 
@@ -416,8 +416,8 @@ const SOURCE_EXTRACTORS = {
             title,
             link: base.link,
             content: selectedLiText,
-            notiTitle: `[Otd] ${title}`,
-            notiBody: text || title,
+            notiTitle: 'Otd',
+            notiBody: [title, text].filter(Boolean).join(' — '),
             imageUrl,
             itemId: base.itemId,
             publishedAt: base.publishedAt
@@ -425,10 +425,13 @@ const SOURCE_EXTRACTORS = {
     },
 
     'do you know': (base, sourceKey) =>
-        extractStandardFeedItem(base, sourceKey, { sentences: 0, notiPrefix: '[Dyk]', maxLi: 3 }),
+        extractStandardFeedItem(base, sourceKey, { sentences: 0, notiPrefix: 'Dyk', maxLi: 3 }),
 
-    'sspai': (base, sourceKey) =>
-        extractStandardFeedItem(base, sourceKey, { notiPrefix: '[Pai]' })
+    'sspai': async (base, sourceKey) => {
+        const item = await extractStandardFeedItem(base, sourceKey, { notiPrefix: 'Pai' });
+        item.notiBody = item.title || item.notiBody;
+        return item;
+    }
 };
 
 async function parseFeedItem(itemNode, feedBaseUrl, source) {
@@ -455,36 +458,49 @@ const DEFAULT_RSS_SOURCES = [
     {
         sourceKey: 'picture of the day',
         feedUrl: 'https://en.wikipedia.org/w/api.php?action=featuredfeed&feed=potd&feedformat=atom',
-        crons: ['0 1 * * *']
+        // Wikimedia's featuredfeed responses carry s-maxage=3600. At 00:00
+        // UTC the edge can still serve the pre-rollover copy, so a date-keyed
+        // query param forces a fresh origin fetch for the daily feed.
+        cacheBust: true,
+        crons: ['0 0 * * *']
     },
     {
         sourceKey: 'on this day',
         feedUrl: 'https://en.wikipedia.org/w/api.php?action=featuredfeed&feed=onthisday&feedformat=atom',
-        crons: ['0 1 * * *']
+        // Wikimedia's featuredfeed responses carry s-maxage=3600. At 00:00
+        // UTC the edge can still serve the pre-rollover copy, so a date-keyed
+        // query param forces a fresh origin fetch for the daily feed.
+        cacheBust: true,
+        crons: ['0 0 * * *']
     },
     {
         sourceKey: 'do you know',
         feedUrl: 'https://zh.wikipedia.org/w/api.php?action=featuredfeed&feed=dyk&feedformat=atom',
-        crons: ['0 1 * * *']
+        // Wikimedia's featuredfeed responses carry s-maxage=3600. At 00:00
+        // UTC the edge can still serve the pre-rollover copy, so a date-keyed
+        // query param forces a fresh origin fetch for the daily feed.
+        cacheBust: true,
+        crons: ['0 0 * * *']
     },
     {
         sourceKey: 'sspai',
         feedUrl: 'https://sspai.com/feed',
+        ignore: ['派早报'],
         crons: ['0 0,4,8,12 * * *']
     },
     {
         sourceKey: 'ithome',
         feedUrl: 'https://www.ithome.com/rss/',
+        // Vehicle launch/marketing is handled by the single Clef-flash
+        // question below. Car/brand keywords are intentionally commented out
+        // (not deleted) so they can be restored quickly if the model misbehaves:
+        // '车', '智驾', '纯电', '混动', '奇瑞', '小鹏', '蔚来', '理想',
+        // '比亚迪', '零跑', '吉利', '极氪', '领克', '长城', '法拉第未来',
+        // '问界', '智界', '尊界', '享界', '岚图', '追觅', '保时捷',
         ignore: [
-            '车', '智驾', '纯电', '混动', '奇瑞', '小鹏', '蔚来', '理想', '比亚迪', '零跑', '吉利', '极氪', '领克', '长城', '法拉第未来', '问界', '智界', '尊界', '享界', '岚图', '追觅', '保时捷', '券', '补贴', '国补', '立减', '红包', '降价', '到手价', '促销', '月卡', '年卡', '电影', '快手', '抖音', '微博', '荣耀', '显示器', '风冷', '水冷'
+            '微博', '抖音', '长城', '快手', '小红书', '券', '补贴', '立减', '红包', '降价', '到手价', '月卡', '年卡', '京东', '淘宝', '拼多多', '电影', '荣耀', '显示器', '风冷', '水冷', 'IT早报'
         ],
-        ai: [
-            '!导购',
-            '!造谣',
-            '!电商',
-            '!娱乐八卦',
-            '!IT早报',
-        ],
+        aiFilter: true,
         push: ['苹果', '微软', '谷歌', '英伟达', 'AI', '人工智能'],
         crons: ['0 0,4,8,12 * * *']
     }
@@ -500,8 +516,9 @@ function getAppBaseUrl(env) {
 
 // Each source (and the weather alert) declares its own cron; the single hourly
 // trigger in wrangler.toml fans out to whichever entries match the current
-// UTC hour. Keeping one trigger avoids overlapping expressions firing two
-// concurrent scheduled() runs that race on the KV history read-modify-write.
+// UTC hour. Matching sources run sequentially inside one scheduled() run, so
+// they never race on the shared KV history read-modify-write. (Previously,
+// overlapping cron expressions fired concurrent scheduled() runs.)
 const WEATHER_ALERT_CRON = '0 */3 * * *';
 function cronHourMatch(expr, hour) {
     const field = String(expr || '').split(' ')[1];
@@ -517,16 +534,15 @@ function cronHourMatch(expr, hour) {
 }
 
 const buildNotificationPayload = (item, env = null) => {
-    // Cross-origin articles load straight into the home screen webview and
-    // trap the user (standalone has no back affordance), so navigate to the
-    // reader shell that frames the article beneath a persistent bar. In-scope
-    // links open in place.
+    // Cross-origin articles navigate via /?jump=<article> so index.html can
+    // preserve `/` in the history stack before replacing to the target URL.
+    // In-scope links open in place.
     const baseUrl = getAppBaseUrl(env);
     let navigate = `${baseUrl}/`;
     if (item.link) {
         navigate = item.link.startsWith(baseUrl)
             ? item.link
-            : `${baseUrl}/read?u=${encodeURIComponent(item.link)}`;
+            : `${baseUrl}/?jump=${encodeURIComponent(item.link)}`;
     }
     return {
         web_push: 8030,
@@ -544,7 +560,7 @@ async function listSubscriptions(env) {
     const { keys } = await env.SUBS.list();
     const out = [];
     for (const { name } of keys) {
-        if (name === HISTORY_KEY || name.startsWith('pointer:')) continue;
+        if (name === HISTORY_KEY || name.startsWith('pointer:') || name.startsWith('staging:') || name.startsWith('debug:')) continue;
         try {
             const raw = await env.SUBS.get(name);
             if (!raw) continue;
@@ -580,147 +596,131 @@ async function sendToAllSubscriptions(env, payload, subs = null) {
 }
 
 // ---------------------------------------------------------------------------
-// Ingestion Pipeline (Storage, AI Reranking & Push)
+// Ingestion Pipeline (Storage, Decision Filter & Push)
 // ---------------------------------------------------------------------------
 function deriveItemKey(item) {
-    return item.itemId || item.link || `${item.title}::${item.publishedAt || ''}`;
+    return item.itemId || item.link || (item.title && item.publishedAt ? `${item.title}::${item.publishedAt}` : '');
 }
 
 function filterUnseenItems(sourceKey, items, lastKey = '', historyIds = null) {
     const list = asArray(items).filter(Boolean);
+    let candidates = list;
     if (lastKey) {
         const idx = list.findIndex(it => deriveItemKey(it) === lastKey);
-        if (idx >= 0) return list.slice(idx + 1);
+        if (idx >= 0) candidates = list.slice(idx + 1);
     }
     const now = Date.now();
-    return list.filter(it => {
+    return candidates.filter(it => {
         const k = deriveItemKey(it);
         const pub = it.publishedAt ? Date.parse(it.publishedAt) : NaN;
         return k && !historyIds?.has(`${sourceKey}:${k}`) && (!Number.isFinite(pub) || (now - pub) <= HISTORY_RETENTION_MS);
     });
 }
 
-function splitAiRules(aiRules = []) {
-    const posRules = [];
-    const negRules = [];
-    for (const raw of aiRules) {
-        const r = String(raw || '').trim();
-        if (!r) continue;
-        if (r.startsWith('!') || r.startsWith('-')) {
-            const rule = r.slice(1).trim();
-            if (rule) negRules.push(rule);
-        } else {
-            const rule = r.replace(/^\+/, '').trim();
-            if (rule) posRules.push(rule);
-        }
+// ---------------------------------------------------------------------------
+// ithome AI filter (one Clef-flash yes/no decision)
+// ---------------------------------------------------------------------------
+const ITHOME_AI_MODEL = '@cf/cloudflare/clef-flash';
+const ITHOME_AI_THRESHOLD = 0.6;
+const ITHOME_AI_QUESTION = {
+    type: 'noul',
+    instructions: '判定该新闻是否属于新品上市营销',
+    criteria: {
+        true: '新品上市、发布、预售、开售或交付，主题为售价、配置、优惠或购买引导',
+        false: '不属于新品上市营销广告'
     }
-    return { posRules, negRules };
-}
+};
 
-async function rankItemsWithAI(env, query, items) {
-    const scores = new Map();
-    if (!query || !env?.AI || !items.length) return scores;
-    try {
-        const CHUNK_SIZE = 25;
-        for (let i = 0; i < items.length; i += CHUNK_SIZE) {
-            const chunk = items.slice(i, i + CHUNK_SIZE);
-            const contexts = chunk.map(it => ({
-                text: (it.title || '').trim() || 'Untitled'
-            }));
-            const rankRes = await env.AI.run('@cf/baai/bge-reranker-base', { query, contexts });
-            const list = Array.isArray(rankRes) ? rankRes : (rankRes?.response || rankRes?.result || []);
-            for (const r of list) {
-                const idx = typeof r?.index === 'number' ? r.index : r?.id;
-                if (typeof idx === 'number' && typeof r?.score === 'number') {
-                    scores.set(i + idx, r.score);
-                }
-            }
-        }
-    } catch (e) {
-        console.error(`[AI Rerank] Failed for "${query}":`, e);
-    }
-    return scores;
-}
-
-async function evaluateItemsWithAI(env, aiRules, items) {
-    if (!aiRules?.length || !items.length || !env?.AI) return items.map(() => true);
-    const { posRules, negRules } = splitAiRules(aiRules);
-    if (!posRules.length && !negRules.length) return items.map(() => true);
-
-    const [posScoresList, negScoresList] = await Promise.all([
-        Promise.all(posRules.map(rule => rankItemsWithAI(env, rule, items))),
-        Promise.all(negRules.map(rule => rankItemsWithAI(env, rule, items)))
-    ]);
-
-    const POS_THRESHOLD = 0.20;
-    const NEG_THRESHOLD = 0.35;
-
-    return items.map((_, idx) => {
-        let maxPos = 0;
-        for (const scores of posScoresList) {
-            const s = scores.get(idx) ?? 0;
-            if (s > maxPos) maxPos = s;
-        }
-        const passPos = posRules.length === 0 || maxPos >= POS_THRESHOLD;
-
-        let maxNeg = 0;
-        for (const scores of negScoresList) {
-            const s = scores.get(idx) ?? 0;
-            if (s > maxNeg) maxNeg = s;
-        }
-        const isBlocked = negRules.length > 0 && maxNeg >= NEG_THRESHOLD;
-
-        return passPos && (!isBlocked || (posRules.length > 0 && (maxPos - maxNeg) > 0.15));
+async function classifyIthomeTitle(env, title) {
+    if (!env?.AI) return { prob: null, rejected: false, raw: null };
+    const raw = await env.AI.run(ITHOME_AI_MODEL, {
+        model: 'clef-flash',
+        state: title || '',
+        questions: { vehicle_launch_marketing: ITHOME_AI_QUESTION }
     });
+    const prob = Number(raw?.answers?.vehicle_launch_marketing?.noul);
+    const finite = Number.isFinite(prob);
+    return {
+        prob: finite ? prob : null,
+        rejected: finite && prob >= ITHOME_AI_THRESHOLD,
+        raw
+    };
+}
+
+async function filterIthomeItems(env, items) {
+    const rejected = new Array(items.length).fill(false);
+    const batchSize = 5;
+    for (let start = 0; start < items.length; start += batchSize) {
+        const batch = items.slice(start, start + batchSize);
+        await Promise.all(batch.map(async (item, offset) => {
+            try {
+                const result = await classifyIthomeTitle(env, item.title);
+                if (!result.rejected) return;
+                rejected[start + offset] = true;
+                console.log(`[AI Filter] reject "${(item.title || '').slice(0, 80)}" p=${result.prob.toFixed(3)}`);
+            } catch (e) {
+                // Fail open: a model outage must not silently swallow news.
+                console.error('[AI Filter] failed:', e?.message || e);
+            }
+        }));
+    }
+    console.log(`[AI Filter] clef-flash: ${rejected.filter(Boolean).length}/${items.length} rejected`);
+    return rejected;
 }
 
 async function ingestSourceFeed(env, source, itemsOrText, opts = {}) {
+    const isReleaseTime = opts.isReleaseTime ?? true;
+    const sourceKey = source.sourceKey || 'unknown';
+    const stagingKey = `staging:${sourceKey}`;
+    const cfg = DEFAULT_RSS_SOURCES.find(f => f.sourceKey.toLowerCase() === sourceKey.toLowerCase());
+
     const items = typeof itemsOrText === 'string'
-        ? await parseFeedItems(itemsOrText, source)
+        ? (itemsOrText ? await parseFeedItems(itemsOrText, source) : [])
         : asArray(itemsOrText);
 
-    const sourceKey = source.sourceKey || 'unknown';
     const results = { sourceKey, total: items.length, processed: 0, sent: 0, failed: 0, errors: [] };
-    if (!items.length) return results;
 
     const lastKey = await env.SUBS.get(`pointer:${sourceKey}`) || '';
+    const staged = JSON.parse(await env.SUBS.get(stagingKey) || '[]');
+    const stagedIds = new Set(staged.map(it => it.id));
     const history = JSON.parse(await env.SUBS.get(HISTORY_KEY) || '[]');
     const historyIds = new Set(history.map(it => it.id));
+    const seenIds = new Set([...historyIds, ...stagedIds]);
 
-    const unseen = filterUnseenItems(sourceKey, items, lastKey, historyIds);
+    const unseen = items.length ? filterUnseenItems(sourceKey, items, lastKey, seenIds) : [];
     results.total = unseen.length;
-    if (!unseen.length) return results;
 
-    const cfg = DEFAULT_RSS_SOURCES.find(f => f.sourceKey.toLowerCase() === sourceKey.toLowerCase());
-    const latestKey = deriveItemKey(unseen[unseen.length - 1]) || null;
+    let passedItems = [];
+    let latestKey = null;
 
-    // Stage 1: Fast ignore filtering
-    const candidates = [];
-    for (const item of unseen) {
-        const key = deriveItemKey(item);
-        if (!key) continue;
-        const titleText = (item.title || '').toLowerCase();
-        if (cfg?.ignore?.length && cfg.ignore.some(kw => titleText.includes(kw.toLowerCase()))) {
-            continue;
+    if (unseen.length) {
+        latestKey = deriveItemKey(unseen[unseen.length - 1]) || null;
+
+        // Stage 1: Fast ignore filtering
+        const candidates = [];
+        for (const item of unseen) {
+            const key = deriveItemKey(item);
+            if (!key) continue;
+            const titleText = (item.title || '').toLowerCase();
+            if (cfg?.ignore?.length && cfg.ignore.some(kw => titleText.includes(kw.toLowerCase()))) {
+                continue;
+            }
+            candidates.push(item);
         }
-        candidates.push(item);
-    }
 
-    // Stage 2: AI evaluation
-    let passedItems = candidates;
-    if (cfg?.ai?.length && candidates.length) {
-        const passFlags = await evaluateItemsWithAI(env, cfg.ai, candidates);
-        passedItems = candidates.filter((_, idx) => passFlags[idx]);
+        // Stage 2: Clef-flash vehicle launch/marketing filter. Rejected items
+        // are dropped before staging/history.
+        passedItems = candidates;
+        if (cfg?.aiFilter && candidates.length) {
+            const rejected = await filterIthomeItems(env, candidates);
+            passedItems = candidates.filter((_, idx) => !rejected[idx]);
+        }
     }
 
     const newItems = [];
-    const pushItems = [];
-
     for (const item of passedItems) {
         const key = deriveItemKey(item);
         const notiBody = item.notiBody || item.title || '';
-        const titleText = (item.title || '').toLowerCase();
-        const bodyText = (notiBody || '').toLowerCase();
 
         const historyItem = {
             id: `${sourceKey}:${key}`,
@@ -730,37 +730,46 @@ async function ingestSourceFeed(env, source, itemsOrText, opts = {}) {
             link: item.link || '',
             imageUrl: item.imageUrl || '',
             publishedAt: item.publishedAt || '',
-            notiTitle: item.notiTitle || '',
+            notiTitle: item.notiTitle || item.title || '',
             notiBody,
             createdAt: new Date().toISOString()
         };
 
         newItems.push(historyItem);
         results.processed++;
-
-        // Stage 3: Push filtering
-        if (!cfg?.push?.length || cfg.push.some(kw => titleText.includes(kw.toLowerCase()) || bodyText.includes(kw.toLowerCase()))) {
-            pushItems.push(historyItem);
-        }
-    }
-
-    if (newItems.length) {
-        const now = Date.now();
-        const newIds = new Set(newItems.map(h => h.id));
-        const nextHistory = [
-            ...newItems.toReversed(),
-            ...history.filter(it => !newIds.has(it.id) && (now - Date.parse(it.createdAt)) <= HISTORY_RETENTION_MS)
-        ].slice(0, HISTORY_LIMIT);
-        await env.SUBS.put(HISTORY_KEY, JSON.stringify(nextHistory));
     }
 
     if ((opts.updateLastSeen ?? true) && latestKey) {
         await env.SUBS.put(`pointer:${sourceKey}`, latestKey);
     }
 
-    if (pushItems.length) {
+    // Outside release window: save to staging, do NOT write to history, do NOT push
+    if (!isReleaseTime) {
+        if (newItems.length) {
+            await env.SUBS.put(stagingKey, JSON.stringify([...staged, ...newItems]));
+        }
+        return results;
+    }
+
+    // Release window reached: release all staged items + new items
+    const allToRelease = [...staged, ...newItems];
+    if (!allToRelease.length) {
+        return results;
+    }
+
+    // 1. Determine items to push
+    const toPush = [];
+    for (const item of allToRelease) {
+        const titleText = (item.title || '').toLowerCase();
+        const bodyText = (item.notiBody || '').toLowerCase();
+        if (!cfg?.push?.length || cfg.push.some(kw => titleText.includes(kw.toLowerCase()) || bodyText.includes(kw.toLowerCase()))) {
+            toPush.push(item);
+        }
+    }
+
+    if (toPush.length) {
         const subs = await listSubscriptions(env);
-        for (const item of pushItems) {
+        for (const item of toPush) {
             const r = await sendToAllSubscriptions(env, buildNotificationPayload(item, env), subs);
             results.sent += r.sent || 0;
             results.failed += r.failed || 0;
@@ -768,55 +777,193 @@ async function ingestSourceFeed(env, source, itemsOrText, opts = {}) {
         }
     }
 
+    // 2. Commit all released items to history
+    const now = Date.now();
+    const releaseIds = new Set(allToRelease.map(h => h.id));
+    const nextHistory = [
+        ...allToRelease.toReversed(),
+        ...history.filter(it => !releaseIds.has(it.id) && (now - Date.parse(it.createdAt)) <= HISTORY_RETENTION_MS)
+    ].slice(0, HISTORY_LIMIT);
+    await env.SUBS.put(HISTORY_KEY, JSON.stringify(nextHistory));
+
+    // 3. Clear staging
+    if (staged.length) {
+        await env.SUBS.delete(stagingKey);
+    }
+
     return results;
 }
 
-async function fetchFeedPreview(feedUrl) {
-    const res = await fetch(feedUrl, {
-        headers: { 'User-Agent': 'Attention-Worker/1.0', Accept: 'application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.1' }
-    });
-    return { status: res.status, text: await res.text() };
+function isFeedClosed(text) {
+    return text.includes('</rss>') || text.includes('</feed>') || text.includes('</rdf:RDF>');
+}
+
+function addDailyCacheBust(feedUrl) {
+    try {
+        const u = new URL(feedUrl);
+        // UTC date, not epoch: one fresh origin fetch per day is enough for
+        // Wikipedia's daily featured feeds, and a stable key lets the edge
+        // coalesce retries within the same day.
+        u.searchParams.set('_cb', new Date().toISOString().slice(0, 10));
+        return u.toString();
+    } catch {
+        return feedUrl;
+    }
+}
+
+async function fetchFeedPreview(feedUrl, opts = {}) {
+    const targetUrl = opts.cacheBust ? addDailyCacheBust(feedUrl) : feedUrl;
+    const headers = {
+        'User-Agent': 'Attention-Worker/1.0',
+        Accept: 'application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.1'
+    };
+    const res = await fetch(targetUrl, { headers });
+    if (res.status < 200 || res.status >= 300) return { status: res.status, text: '' };
+
+    let text = await res.text();
+    if (!isFeedClosed(text)) {
+        const acceptRanges = res.headers.get('accept-ranges');
+        const receivedBytes = new TextEncoder().encode(text).length;
+        if (acceptRanges === 'bytes' && receivedBytes > 0) {
+            const rangeRes = await fetch(targetUrl, {
+                headers: { ...headers, Range: `bytes=${receivedBytes}-` }
+            });
+            if (rangeRes.status === 206) {
+                text += await rangeRes.text();
+            }
+        }
+        if (!isFeedClosed(text)) {
+            return { status: 502, text: '' };
+        }
+    }
+    return { status: res.status, text };
 }
 
 // ---------------------------------------------------------------------------
 // QWeather Weather Alerts
 // ---------------------------------------------------------------------------
-const buildQWeatherSource = env => env.QWEATHER_LOCATION && (env.QWEATHER_PRIVATE_KEY || env.qweather_key) ? { sourceKey: 'Weather', location: env.QWEATHER_LOCATION } : null;
+// Migrated from the deprecated WebAPI v7 (/v7/weather/24h) to the current
+// hourly forecast API v1 (/weather/v1/hourly/{lat}/{lon}), which requires
+// coordinates instead of a LocationID. The LocationID -> coordinate lookup
+// (GeoAPI city lookup) result is cached in KV for a week.
+const buildQWeatherSource = env => env.QWEATHER_LOCATION && (env.QWEATHER_PRIVATE_KEY || env.qweather_key) ? { sourceKey: 'weather', location: env.QWEATHER_LOCATION } : null;
 
-async function fetchQWeatherHourlyForecast(env, location) {
-    const res = await fetch(`https://${QWEATHER_API_HOST}/v7/weather/24h?location=${encodeURIComponent(location)}`, {
-        headers: { Authorization: await buildQWeatherAuthorizationHeader(env) }
+const QWEATHER_GEO_CACHE_KEY = id => `qweather:geo:${id}`;
+const QWEATHER_GEO_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+async function qweatherFetchJson(env, path) {
+    const referer = env.APP_BASE_URL ? `${env.APP_BASE_URL}/` : 'https://attention.debeetle.cn.eu.org/';
+    const res = await fetch(`https://${QWEATHER_API_HOST}${path}`, {
+        headers: {
+            Authorization: await buildQWeatherAuthorizationHeader(env),
+            Referer: referer
+        }
     });
     const data = res.ok && await res.json();
-    if (!data || data.code !== '200' || !Array.isArray(data.hourly)) throw new Error(`QWeather failed: ${res.status}/${data?.code}`);
+    if (!data || data.code !== '200') throw new Error(`QWeather failed: ${res.status}/${data?.code}`);
     return data;
 }
 
-function buildRainAlertItem(forecast) {
-    const rainy = forecast.hourly.slice(0, 6).find(h => Number(h.precip || 0) > 0 || (Number(h.pop || 0) > 0 && /(雨|雷阵雨|阵雨|rain|shower|drizzle|thunder|storm)/i.test(h.text)));
+// Resolve the configured LocationID to coordinates + fxLink via GeoAPI,
+// caching the result in KV (location config changes rarely).
+async function resolveQWeatherLocation(env, locationId) {
+    const cacheKey = QWEATHER_GEO_CACHE_KEY(locationId);
+    try {
+        const cached = await env?.SUBS?.get(cacheKey);
+        if (cached) {
+            const parsed = JSON.parse(cached);
+            if (Date.now() - Date.parse(parsed.cachedAt) < QWEATHER_GEO_CACHE_TTL_MS && parsed.lat && parsed.lon) return parsed;
+        }
+    } catch { /* KV unavailable: fall through to API */ }
+
+    const data = await qweatherFetchJson(env, `/geo/v2/city/lookup?location=${encodeURIComponent(locationId)}`);
+    const loc = Array.isArray(data.location) && data.location[0];
+    if (!loc?.lat || !loc?.lon) throw new Error(`QWeather geo lookup failed for ${locationId}`);
+    const resolved = { lat: loc.lat, lon: loc.lon, fxLink: loc.fxLink || '', cachedAt: new Date().toISOString() };
+    try { await env?.SUBS?.put(cacheKey, JSON.stringify(resolved)); } catch { /* non-fatal */ }
+    return resolved;
+}
+
+async function fetchQWeatherHourlyForecast(env, geo) {
+    const lat = Number(geo.lat).toFixed(2);
+    const lon = Number(geo.lon).toFixed(2);
+    const data = await qweatherFetchJson(env, `/weather/v1/hourly/${lat}/${lon}?hours=6&localTime=false`);
+    if (!Array.isArray(data.hours)) throw new Error('QWeather hourly response missing hours');
+    return data;
+}
+
+// v1 precipitation type codes: rain / snow / ice / mixed / none / unknown.
+// Sleet (rain+snow) counts as rain; ice (freezing rain/hail) does not.
+const RAIN_PRECIP_TYPES = new Set(['rain', 'mixed']);
+const RAIN_ALERT_DEDUP_MS = 6 * 60 * 60 * 1000;
+const RAIN_ALERT_LAST_KEY = 'weather:lastRainAlertAt';
+
+function isRainyHour(h) {
+    const precip = Number(h?.precipitation?.amount?.value || 0);
+    const pop = Number(h?.precipitation?.probability || 0);
+    const type = h?.precipitation?.type || 'unknown';
+    // Tightened (same policy as the v7 port): both signals agree
+    // (pop>=40% and precip>=0.1 mm), or precipitating with a rain-type
+    // confirmation. pop>0 alone (e.g. 1%) does not trigger.
+    if (pop >= 0.4 && precip >= 0.1) return true;
+    if (precip > 0 && RAIN_PRECIP_TYPES.has(type)) return true;
+    return false;
+}
+
+function buildRainAlertItem(forecast, geo) {
+    const rainy = (forecast.hours || []).slice(0, 6).find(isRainyHour);
     if (!rainy) return null;
 
-    let time = rainy.fxTime;
+    let time = rainy.forecastTime;
     try {
         time = new Intl.DateTimeFormat('en-GB', { timeZone: SHANGHAI_TZ, hour: '2-digit', minute: '2-digit', hour12: false, month: 'numeric', day: 'numeric' }).format(new Date(time));
     } catch { }
 
-    const details = [rainy.text, rainy.pop && `PoP ${rainy.pop}%`, Number(rainy.precip || 0) > 0 && `Precip ${rainy.precip} mm`].filter(Boolean).join(' · ');
-    const summary = `Weather expected by ${time}. ${details}`;
+    const precip = Number(rainy.precipitation?.amount?.value || 0);
+    const pop = Number(rainy.precipitation?.probability || 0);
+    const details = [rainy.condition?.text, pop > 0 && `降水概率${Math.round(pop * 100)}%`, precip > 0 && `降水量约${precip} mm`].filter(Boolean).join(', ');
+    const summary = `预计${time}有${details}`;
 
     return {
-        title: 'Weather', content: `<p>${summary}</p>`, notiBody: summary,
-        link: '', imageUrl: '', itemId: rainy.fxTime, publishedAt: rainy.fxTime
+        title: 'Weather',
+        notiTitle: 'Weather',
+        content: `<p>${summary}</p>`,
+        notiBody: summary,
+        link: geo?.fxLink || '',
+        imageUrl: '',
+        itemId: rainy.forecastTime,
+        publishedAt: rainy.forecastTime
     };
 }
 
 async function processQWeatherRainAlert(env) {
     const source = buildQWeatherSource(env);
     if (!source) return { skipped: true, reason: 'missing_qweather_location' };
-    const forecast = await fetchQWeatherHourlyForecast(env, source.location);
-    const item = buildRainAlertItem(forecast);
-    if (!item) return { skipped: true, reason: 'no_rain_6h', sourceKey: source.sourceKey };
-    return ingestSourceFeed(env, source, [item], { updateLastSeen: true });
+    const geo = await resolveQWeatherLocation(env, source.location);
+    const forecast = await fetchQWeatherHourlyForecast(env, geo);
+    const item = buildRainAlertItem(forecast, geo);
+    if (!item) return { skipped: true, reason: 'no_rain_in_6h', sourceKey: source.sourceKey };
+    // Event-level dedup: 6h lookahead + 3h cron overlap means the same
+    // rain system can reappear with a new fxTime in the next window.
+    // itemId/pointer only dedup the same fxTime. Suppress a second push
+    // within 6h of the last pushed alert (persisted as wall-clock time).
+    const now = Date.now();
+    try {
+        const lastRaw = await env?.SUBS?.get(RAIN_ALERT_LAST_KEY);
+        const lastAt = lastRaw ? Date.parse(lastRaw) : NaN;
+        if (Number.isFinite(lastAt) && now - lastAt < RAIN_ALERT_DEDUP_MS) {
+            try { await env.SUBS.put(`pointer:${source.sourceKey}`, item.itemId); } catch { }
+            return { skipped: true, reason: 'duplicate_rain_event', sourceKey: source.sourceKey };
+        }
+    } catch { /* KV unavailable: fail-open, proceed to ingest */ }
+    const result = await ingestSourceFeed(env, source, [item], { updateLastSeen: true });
+    // Persist only if the ingest actually processed (and thus pushed) it.
+    // ingestSourceFeed updates pointer itself; duplicate fxTime inside it
+    // returns total 0 and should not refresh the dedup window.
+    if (result && (result.processed > 0 || result.sent > 0)) {
+        try { await env.SUBS.put(RAIN_ALERT_LAST_KEY, new Date(now).toISOString()); } catch { }
+    }
+    return result;
 }
 
 // ---------------------------------------------------------------------------
@@ -868,22 +1015,6 @@ async function handleUnsubscribe(request, env) {
     return json({ status: 'deleted' });
 }
 
-async function handleRssSend(request, env) {
-    if ((request.headers.get('x-api-key') || '') !== env.SEND_API_KEY) return new Response('Unauthorized', { status: 401 });
-    const body = await request.json().catch(() => ({}));
-    const cfg = body.sourceKey
-        ? DEFAULT_RSS_SOURCES.find(f => f.sourceKey.toLowerCase() === String(body.sourceKey).toLowerCase())
-        : DEFAULT_RSS_SOURCES.find(f => f.feedUrl === body.url);
-    const feedUrl = cfg?.feedUrl || body.url || '';
-    if (!feedUrl) return new Response('Missing feed URL or sourceKey', { status: 400 });
-
-    const preview = await fetchFeedPreview(feedUrl);
-    if (preview.status < 200 || preview.status >= 300) return json({ ok: false, status: preview.status, error: 'Feed fetch failed' }, 502);
-
-    const result = await ingestSourceFeed(env, cfg || { sourceKey: feedUrl }, preview.text, { updateLastSeen: true });
-    return json({ ok: result.failed === 0, ...result }, result.failed === 0 ? 200 : 207);
-}
-
 // ---------------------------------------------------------------------------
 // Main Worker Export
 // ---------------------------------------------------------------------------
@@ -891,8 +1022,7 @@ const ROUTES = {
     'GET /config': handleConfig,
     'GET /history': handleHistory,
     'POST /subscribe': handleSubscribe,
-    'POST /unsubscribe': handleUnsubscribe,
-    'POST /rss/send': handleRssSend
+    'POST /unsubscribe': handleUnsubscribe
 };
 
 export default {
@@ -902,6 +1032,19 @@ export default {
         const url = new URL(request.url);
         const handler = ROUTES[`${request.method} ${url.pathname}`];
         if (handler) return handler(request, env, ctx, url);
+
+        if (ENABLE_DEBUG_ROUTES) {
+            const debugResponse = await handleDebug(request, env, ctx, url, {
+                initializeVapid,
+                listSubscriptions,
+                buildNotificationPayload,
+                sendToAllSubscriptions,
+                classifyIthomeTitle,
+                ithomeModel: ITHOME_AI_MODEL,
+                ithomeThreshold: ITHOME_AI_THRESHOLD
+            });
+            if (debugResponse) return debugResponse;
+        }
 
         return env.ASSETS.fetch(request);
     },
@@ -918,11 +1061,17 @@ export default {
                 console.error('Weather check failed', e);
             }
             for (const cfg of DEFAULT_RSS_SOURCES) {
-                if (!(cfg.crons || []).some((expr) => cronHourMatch(expr, hour))) continue;
+                const isScheduledPush = (cfg.crons || []).some((expr) => cronHourMatch(expr, hour));
+                // ithome is ingested hourly; its crons only control when staged
+                // items are released and pushed.
+                const shouldIngest = isScheduledPush || cfg.sourceKey === 'ithome';
+                if (!shouldIngest) continue;
+
                 try {
-                    const prev = await fetchFeedPreview(cfg.feedUrl);
-                    if (prev.status >= 200 && prev.status < 300) {
-                        await ingestSourceFeed(env, cfg, prev.text);
+                    const prev = await fetchFeedPreview(cfg.feedUrl, { cacheBust: cfg.cacheBust });
+                    const feedText = (prev.status >= 200 && prev.status < 300) ? prev.text : '';
+                    if (feedText || isScheduledPush) {
+                        await ingestSourceFeed(env, cfg, feedText, { isReleaseTime: isScheduledPush });
                     }
                 } catch (e) {
                     console.error(`Scheduled failed: ${cfg.sourceKey}`, e);

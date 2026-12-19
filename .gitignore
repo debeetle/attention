@@ -31,3 +31,4 @@ ehthumbs_vista.gl
 
 # Cloudflare
 .wrangler/
+.cloudflare/

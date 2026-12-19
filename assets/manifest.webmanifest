@@ -3,6 +3,7 @@
   "short_name": "Attention",
   "description": "safari declarative web push notification",
   "start_url": "/",
+  "scope": "/",
   "display": "standalone",
   "background_color": "#111111",
   "theme_color": "#eeeeee",
